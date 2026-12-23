@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
 import { usePreview } from '../../../services/PreviewContext';
 import type { ShellKind } from '../../../../packages/protocol';
@@ -18,7 +19,7 @@ export function TerminalSection() {
     setActiveId(id);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!activeSession || !input.trim()) return;
     sendTerminalCommand(activeSession.sessionId, input);
