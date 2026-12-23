@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
 import { usePreview } from '../../../services/PreviewContext';
 import { formatClockTime } from '../../../utils/format';
@@ -7,7 +8,7 @@ export function SecurityPermissionsSection() {
   const { policy, updatePolicy, audit } = usePreview();
   const [newPattern, setNewPattern] = useState('');
 
-  const addPattern = (e: React.FormEvent) => {
+  const addPattern = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = newPattern.trim();
     if (!trimmed) return;
