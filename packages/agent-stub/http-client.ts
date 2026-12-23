@@ -32,12 +32,21 @@ export class HostlineAgentClient {
 
   constructor(config: HostlineAgentConfig) {
     const parsed = new URL(config.baseUrl);
-    if (!['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname)) {
+    const loopbackHosts = ['127.0.0.1', 'localhost', '::1', '[::1]'];
+    if (
+      !['http:', 'https:'].includes(parsed.protocol) ||
+      !loopbackHosts.includes(parsed.hostname) ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      (parsed.pathname !== '/' && parsed.pathname !== '')
+    ) {
       throw new Error(
-        `Refusing to initialize HostlineAgentClient against non-loopback host: ${parsed.hostname}`
+        `Refusing unsafe Hostline agent URL. Expected an HTTP(S) loopback origin; received: ${parsed.origin}`
       );
     }
-    this.config = config;
+    this.config = { ...config, baseUrl: parsed.origin };
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<ResultEnvelope<T>> {
@@ -126,17 +135,96 @@ export class HostlineAgentClient {
   }
 
   subscribeEvents(onEvent: (event: AgentEvent) => void, onError?: () => void): () => void {
-    const source = new EventSource(`${this.config.baseUrl}/api/v1/events`);
-    source.onmessage = (message) => {
-      try {
-        onEvent(JSON.parse(message.data) as AgentEvent);
-      } catch {
-        // Malformed frames are ignored rather than crashing the UI stream.
+    const controller = new AbortController();
+    let closed = false;
+    let retryDelay = 1000;
+    let retryTimer: number | null = null;
+    let lastEventId: string | null = null;
+
+    const connect = async () => {
+      while (!closed) {
+        try {
+          const token = this.config.getAccessToken();
+          const csrf = this.config.getCsrfToken();
+          if (!token) {
+            onError?.();
+            return;
+          }
+
+          const headers = new Headers({
+            Accept: 'text/event-stream',
+            Authorization: `Bearer ${token}`,
+          });
+          if (csrf) headers.set('X-Hostline-CSRF', csrf);
+          if (lastEventId) headers.set('Last-Event-ID', lastEventId);
+
+          const response = await fetch(`${this.config.baseUrl}/api/v1/events`, {
+            method: 'GET',
+            headers,
+            signal: controller.signal,
+            cache: 'no-store',
+            credentials: 'omit',
+          });
+          if (!response.ok || !response.body) {
+            throw new Error(`Hostline event stream failed with HTTP ${response.status}`);
+          }
+
+          retryDelay = 1000;
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+
+          while (!closed) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+
+            while (true) {
+              const boundary = buffer.search(/\\r?\\n\\r?\\n/);
+              if (boundary < 0) break;
+              const frame = buffer.slice(0, boundary);
+              const separator = buffer.slice(boundary).match(/^\\r?\\n\\r?\\n/)?.[0] ?? '\\n\\n';
+              buffer = buffer.slice(boundary + separator.length);
+
+              let eventType = 'message';
+              const data: string[] = [];
+              for (const line of frame.split(/\\r?\\n/)) {
+                if (!line || line.startsWith(':')) continue;
+                const colon = line.indexOf(':');
+                const field = colon < 0 ? line : line.slice(0, colon);
+                const fieldValue = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
+                if (field === 'event') eventType = fieldValue || 'message';
+                if (field === 'id' && !fieldValue.includes('\\0')) lastEventId = fieldValue;
+                if (field === 'data') data.push(fieldValue);
+              }
+
+              if (data.length && (eventType === 'message' || eventType === 'agent.event')) {
+                try {
+                  onEvent(JSON.parse(data.join('\\n')) as AgentEvent);
+                } catch {
+                  // Ignore malformed event payloads without terminating the stream.
+                }
+              }
+            }
+          }
+          if (!closed) throw new Error('Hostline event stream closed unexpectedly.');
+        } catch {
+          if (closed || controller.signal.aborted) return;
+          onError?.();
+          await new Promise<void>((resolve) => {
+            retryTimer = window.setTimeout(resolve, retryDelay);
+          });
+          retryTimer = null;
+          retryDelay = Math.min(retryDelay * 2, 30000);
+        }
       }
     };
-    source.onerror = () => {
-      onError?.();
+
+    void connect();
+    return () => {
+      closed = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      controller.abort();
     };
-    return () => source.close();
   }
 }
