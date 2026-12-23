@@ -139,6 +139,7 @@ export class HostlineAgentClient {
     let closed = false;
     let retryDelay = 1000;
     let retryTimer: number | null = null;
+    let retryResolve: (() => void) | null = null;
     let lastEventId: string | null = null;
 
     const connect = async () => {
@@ -165,6 +166,10 @@ export class HostlineAgentClient {
             cache: 'no-store',
             credentials: 'omit',
           });
+          if (response.status === 401 || response.status === 403) {
+            onError?.();
+            return;
+          }
           if (!response.ok || !response.body) {
             throw new Error(`Hostline event stream failed with HTTP ${response.status}`);
           }
@@ -186,19 +191,17 @@ export class HostlineAgentClient {
               const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)?.[0] ?? '\n\n';
               buffer = buffer.slice(boundary + separator.length);
 
-              let eventType = 'message';
               const data: string[] = [];
               for (const line of frame.split(/\r?\n/)) {
                 if (!line || line.startsWith(':')) continue;
                 const colon = line.indexOf(':');
                 const field = colon < 0 ? line : line.slice(0, colon);
                 const fieldValue = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
-                if (field === 'event') eventType = fieldValue || 'message';
                 if (field === 'id' && !fieldValue.includes('\0')) lastEventId = fieldValue;
                 if (field === 'data') data.push(fieldValue);
               }
 
-              if (data.length && (eventType === 'message' || eventType === 'agent.event')) {
+              if (data.length) {
                 try {
                   onEvent(JSON.parse(data.join('\n')) as AgentEvent);
                 } catch {
@@ -212,9 +215,11 @@ export class HostlineAgentClient {
           if (closed || controller.signal.aborted) return;
           onError?.();
           await new Promise<void>((resolve) => {
+            retryResolve = resolve;
             retryTimer = window.setTimeout(resolve, retryDelay);
           });
           retryTimer = null;
+          retryResolve = null;
           retryDelay = Math.min(retryDelay * 2, 30000);
         }
       }
@@ -224,6 +229,8 @@ export class HostlineAgentClient {
     return () => {
       closed = true;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      retryResolve?.();
+      retryResolve = null;
       controller.abort();
     };
   }
