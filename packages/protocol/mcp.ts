@@ -211,6 +211,8 @@ export interface SecurityPolicy {
   requireOriginMatch: boolean;
   requireCsrfHeader: boolean;
   dpapiVaultSealed: boolean;
+  dpapiVaultRecovered?: boolean;
+  plaintextCredentialsExported?: boolean;
   remoteTunnelEnabled: boolean;
   maxRequestBodyBytes: number;
   defaultCommandTimeoutMs: number;

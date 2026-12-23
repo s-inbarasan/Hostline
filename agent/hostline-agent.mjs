@@ -61,6 +61,8 @@ function parseArgs(argv) {
     maxOutputBytes: 64 * 1024,
     tokenTtlDays: 90,
     tokenFile: null,
+    exportPlaintextCredentials: false,
+    revealVault: false,
     quiet: false,
   };
 
@@ -82,25 +84,29 @@ function parseArgs(argv) {
     } else if (arg === '--token-ttl-days' && argv[i + 1]) {
       opts.tokenTtlDays = Math.max(1, Math.min(365, Number(argv[++i]) || 90));
     } else if (arg === '--token-file' && argv[i + 1]) opts.tokenFile = path.resolve(argv[++i]);
+    else if (arg === '--export-plaintext-credentials') opts.exportPlaintextCredentials = true;
+    else if (arg === '--reveal-vault') opts.revealVault = true;
     else if (arg === '--quiet') opts.quiet = true;
     else if (arg === '--help' || arg === '-h') {
       console.log(`Hostline Local MCP Agent v${AGENT_VERSION}
 Usage: node agent/hostline-agent.mjs [options]
 
 Options:
-  --host <127.0.0.1|::1>        Loopback bind address (default: 127.0.0.1)
-  --port <number>               TCP port (default: 48721, 0 for ephemeral)
-  --data-dir <path>             Directory for config, state, logs, and audit.jsonl
-  --allow-root <path>           Allowlisted filesystem root (repeatable)
-  --allow-exec <name-or-path>   Explicitly allowlisted executable for term.exec (repeatable)
-  --allow-script-hosts          Allow shell/script hosts if also in --allow-exec
-  --allowed-origin <origin>     Additional allowed browser Origin (repeatable)
-  --approval-timeout-ms <ms>    Approval expiration timeout (default: 60000)
-  --command-timeout-ms <ms>     Command execution timeout (default: 15000)
-  --max-output-bytes <bytes>    Max combined stdout/stderr per exec (default: 65536)
-  --token-ttl-days <days>       Issued client token lifetime (default: 90)
-  --token-file <path>           Write startup runtime credentials JSON (0600 / ACL)
-  --quiet                       Suppress informational stdout logs`);
+  --host <127.0.0.1|::1>          Loopback bind address (default: 127.0.0.1)
+  --port <number>                 TCP port (default: 48721, 0 for ephemeral)
+  --data-dir <path>               Directory for config, state, logs, and audit.jsonl
+  --allow-root <path>             Allowlisted filesystem root (repeatable)
+  --allow-exec <name-or-path>     Explicitly allowlisted executable for term.exec (repeatable)
+  --allow-script-hosts            Allow shell/script hosts if also in --allow-exec
+  --allowed-origin <origin>       Additional allowed browser Origin (repeatable)
+  --approval-timeout-ms <ms>      Approval expiration timeout (default: 60000)
+  --command-timeout-ms <ms>       Command execution timeout (default: 15000)
+  --max-output-bytes <bytes>      Max combined stdout/stderr per exec (default: 65536)
+  --token-ttl-days <days>         Issued client token lifetime (default: 90)
+  --token-file <path>             Explicit opt-in plaintext credentials export path (0600 / ACL)
+  --export-plaintext-credentials  Explicit opt-in plaintext runtime-credentials.json in dataDir
+  --reveal-vault                  Unseal vault.dpapi.json via Windows DPAPI and print to stdout
+  --quiet                         Suppress informational stdout logs`);
       process.exit(0);
     }
   }
@@ -199,7 +205,12 @@ const auditFile = path.join(config.dataDir, 'audit.jsonl');
 const agentLogFile = path.join(logsDir, 'agent.log');
 const stateFile = path.join(config.dataDir, 'state.json');
 const dpapiVaultFile = path.join(config.dataDir, 'vault.dpapi.json');
-const credentialsFile = config.tokenFile || path.join(config.dataDir, 'runtime-credentials.json');
+const plaintextExportEnabled = Boolean(config.tokenFile || config.exportPlaintextCredentials);
+const credentialsFile = config.tokenFile
+  ? config.tokenFile
+  : config.exportPlaintextCredentials
+    ? path.join(config.dataDir, 'runtime-credentials.json')
+    : null;
 
 function hardenFileAcl(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return;
@@ -247,6 +258,84 @@ function sealWithDpapiIfWindows(plainText) {
     // Fall through cleanly
   }
   return { protected: false, method: 'dpapi-unavailable', ciphertext: null };
+}
+
+function unsealWithDpapiIfWindows(ciphertextBase64) {
+  if (process.platform !== 'win32') {
+    return { ok: false, reason: 'Windows DPAPI is only available on Windows.' };
+  }
+  if (typeof ciphertextBase64 !== 'string' || !ciphertextBase64.trim()) {
+    return { ok: false, reason: 'Vault ciphertext is empty.' };
+  }
+  try {
+    const res = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "Add-Type -AssemblyName System.Security; $b64=[Console]::In.ReadToEnd().Trim(); $enc=[Convert]::FromBase64String($b64); $dec=[Security.Cryptography.ProtectedData]::Unprotect($enc,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Text.Encoding]::UTF8.GetString($dec))",
+      ],
+      { input: ciphertextBase64.trim(), encoding: 'utf8', shell: false, windowsHide: true, timeout: 5000 }
+    );
+    if (res.status === 0 && res.stdout) {
+      return { ok: true, plainText: res.stdout };
+    }
+    return { ok: false, reason: (res.stderr || 'DPAPI unprotect failed.').trim() };
+  } catch (err) {
+    return { ok: false, reason: err?.message || 'DPAPI invocation failed.' };
+  }
+}
+
+function loadAndVerifyExistingVault() {
+  if (!fs.existsSync(dpapiVaultFile)) return { existed: false, recovered: false, payload: null, warning: null };
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(dpapiVaultFile, 'utf8'));
+  } catch {
+    const backup = path.join(config.dataDir, `vault.dpapi.corrupt-${Date.now()}.json`);
+    try { fs.renameSync(dpapiVaultFile, backup); } catch { /* ignore */ }
+    return { existed: true, recovered: false, payload: null, warning: `Corrupt vault JSON backed up to ${path.basename(backup)}; resealing fresh vault.` };
+  }
+  if (!parsed?.protected || !parsed?.ciphertext) {
+    return { existed: true, recovered: false, payload: null, warning: null };
+  }
+  if (process.platform !== 'win32') {
+    return { existed: true, recovered: false, payload: null, warning: 'Existing DPAPI vault cannot be unsealed on non-Windows host.' };
+  }
+  const unsealed = unsealWithDpapiIfWindows(parsed.ciphertext);
+  if (!unsealed.ok) {
+    const backup = path.join(config.dataDir, `vault.dpapi.corrupt-${Date.now()}.json`);
+    try { fs.renameSync(dpapiVaultFile, backup); } catch { /* ignore */ }
+    return { existed: true, recovered: false, payload: null, warning: `Could not unseal previous DPAPI vault (${unsealed.reason}); backed up to ${path.basename(backup)} and resealing.` };
+  }
+  try {
+    return { existed: true, recovered: true, payload: JSON.parse(unsealed.plainText), warning: null };
+  } catch {
+    const backup = path.join(config.dataDir, `vault.dpapi.corrupt-${Date.now()}.json`);
+    try { fs.renameSync(dpapiVaultFile, backup); } catch { /* ignore */ }
+    return { existed: true, recovered: false, payload: null, warning: `Unsealed DPAPI vault contained invalid JSON; backed up to ${path.basename(backup)}.` };
+  }
+}
+
+// Handle interactive DPAPI vault inspection before binding any TCP port
+if (config.revealVault) {
+  if (!fs.existsSync(dpapiVaultFile)) {
+    console.error(`No vault found at ${dpapiVaultFile}. Start Hostline first.`);
+    process.exit(1);
+  }
+  const vault = JSON.parse(fs.readFileSync(dpapiVaultFile, 'utf8'));
+  if (!vault?.protected || !vault?.ciphertext) {
+    console.error(`Vault at ${dpapiVaultFile} is not DPAPI-sealed (method: ${vault?.method || 'unknown'}).`);
+    process.exit(1);
+  }
+  const result = unsealWithDpapiIfWindows(vault.ciphertext);
+  if (!result.ok) {
+    console.error(`Failed to unseal DPAPI vault: ${result.reason}`);
+    process.exit(1);
+  }
+  process.stdout.write(result.plainText + '\n');
+  process.exit(0);
 }
 
 function writeAtomicPrivateFile(targetPath, content) {
@@ -346,6 +435,8 @@ const policy = {
   requireOriginMatch: true,
   requireCsrfHeader: true,
   dpapiVaultSealed: false,
+  dpapiVaultRecovered: false,
+  plaintextCredentialsExported: plaintextExportEnabled,
   remoteTunnelEnabled: false,
   maxRequestBodyBytes: 1024 * 1024,
   defaultCommandTimeoutMs: config.commandTimeoutMs,
@@ -1469,6 +1560,8 @@ function readMcpResourceByUri(uri) {
           requireOriginMatch: policy.requireOriginMatch,
           requireCsrfHeader: policy.requireCsrfHeader,
           dpapiVaultSealed: policy.dpapiVaultSealed,
+          dpapiVaultRecovered: policy.dpapiVaultRecovered,
+          plaintextCredentialsExported: policy.plaintextCredentialsExported,
           confirmOnWrite: policy.confirmOnWrite,
           confirmOnDelete: policy.confirmOnDelete,
           confirmOnExec: policy.confirmOnExec,
@@ -2738,6 +2831,12 @@ server.listen(config.port, config.host, () => {
   boundPort = typeof addr === 'object' && addr ? addr.port : config.port;
   policy.port = boundPort;
 
+  const previousVault = loadAndVerifyExistingVault();
+  if (previousVault.warning) {
+    recordLog('WARN', 'vault', previousVault.warning);
+  }
+  policy.dpapiVaultRecovered = previousVault.recovered;
+
   const runtimeCredentials = {
     agentVersion: AGENT_VERSION,
     protocolVersion: PROTOCOL_VERSION,
@@ -2753,19 +2852,37 @@ server.listen(config.port, config.host, () => {
 
   const sealed = sealWithDpapiIfWindows(JSON.stringify(runtimeCredentials));
   policy.dpapiVaultSealed = sealed.protected;
+  policy.plaintextCredentialsExported = false;
   try {
     writeAtomicPrivateFile(
       dpapiVaultFile,
-      JSON.stringify({ schemaVersion: 1, method: sealed.method, protected: sealed.protected, updatedAt: startedAtIso, ...(sealed.ciphertext ? { ciphertext: sealed.ciphertext } : {}) }, null, 2)
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          method: sealed.method,
+          protected: sealed.protected,
+          recoveredPreviousVault: previousVault.recovered,
+          updatedAt: startedAtIso,
+          ...(sealed.ciphertext ? { ciphertext: sealed.ciphertext } : {}),
+        },
+        null,
+        2
+      )
     );
   } catch (err) {
-    recordLog('WARN', 'vault', `Could not write vault metadata: ${err.message}`);
+    recordLog('WARN', 'vault', `Could not write vault file: ${err.message}`);
   }
 
-  try {
-    writeAtomicPrivateFile(credentialsFile, JSON.stringify(runtimeCredentials, null, 2));
-  } catch (err) {
-    recordLog('WARN', 'startup', `Could not write runtime credentials file: ${err.message}`);
+  // Never silently duplicate credentials into a plaintext file alongside the vault.
+  // Plaintext export occurs ONLY when explicitly opted in via --token-file or --export-plaintext-credentials.
+  if (plaintextExportEnabled && credentialsFile) {
+    try {
+      writeAtomicPrivateFile(credentialsFile, JSON.stringify(runtimeCredentials, null, 2));
+      policy.plaintextCredentialsExported = true;
+      recordLog('WARN', 'vault', `Explicit opt-in plaintext credentials exported to ${credentialsFile}`);
+    } catch (err) {
+      recordLog('WARN', 'startup', `Could not write opt-in credentials export: ${err.message}`);
+    }
   }
 
   persistState();
@@ -2780,8 +2897,14 @@ server.listen(config.port, config.host, () => {
     console.log(`  MCP Endpoint  : http://${config.host}:${boundPort}/mcp`);
     console.log(`  Allowlisted   : ${canonicalRoots.map((r) => r.path).join(', ')}`);
     console.log(`  Exec allowlist: ${allowedExecutablesResolved.length ? allowedExecutablesResolved.join(', ') : '(none - strict default)'}`);
-    console.log(`  Vault sealing : ${sealed.method}`);
-    console.log(`  Credentials   : ${credentialsFile}`);
+    console.log(`  Vault sealing : ${sealed.method}${previousVault.recovered ? ' (previous vault verified)' : ''}`);
+    if (policy.plaintextCredentialsExported && credentialsFile) {
+      console.log(`  Plaintext exp : ENABLED (opt-in duplicate at ${credentialsFile})`);
+    } else if (sealed.protected) {
+      console.log(`  Credentials   : Sealed in ${dpapiVaultFile} (inspect with --reveal-vault)`);
+    } else {
+      console.log(`  Credentials   : Not exported to plaintext (pass --export-plaintext-credentials to write locally)`);
+    }
   }
 });
 

@@ -12,7 +12,8 @@
  *   explicit allowlist with shell: false (literal args), exact approval details,
  *   output truncation, timeout and process-tree termination
  * - Credential lifecycle: rotation, revocation, expiration, persistence across restart,
- *   and secret redaction across audit.jsonl, agent.log, and API responses
+ *   vault-only default startup (no silent plaintext duplicate), and secret redaction
+ *   across audit.jsonl, agent.log, vault.dpapi.json, and API responses
  */
 
 import assert from 'node:assert/strict';
@@ -157,7 +158,13 @@ async function runTests() {
       assert.equal(body.data.status, 'healthy');
       assert.equal(body.data.version, '0.5.0');
       assert.equal(body.data.protocolVersion, '2025-11-05');
-      pass('1. health endpoint reports v0.5.0 healthy status and protocol revision');
+      const polRes = await fetch(`${baseUrl}/api/v1/security/policy`, {
+        headers: { Authorization: `Bearer ${operatorToken}` },
+      });
+      assert.equal(polRes.status, 200);
+      const polBody = await polRes.json();
+      assert.equal(polBody.data.plaintextCredentialsExported, true, 'Opt-in --token-file run must report plaintextCredentialsExported: true');
+      pass('1. health and security/policy endpoints report v0.5.0 healthy status and honest plaintext export flag');
     }
 
     // 2. Unauthenticated rejections
@@ -800,6 +807,70 @@ async function runTests() {
       assert.equal(JSON.parse(hangOut.result.content[0].text).code, 'TIMEOUT');
 
       pass('20. allowlisted term.exec enforces literal args, approval details, output truncation, and timeout tree kill');
+    }
+
+    // 21. Default startup (NO --token-file / --export-plaintext-credentials) writes NO plaintext duplicate
+    {
+      const vaultOnlyDataDir = path.join(tmpRoot, 'vault-only-data');
+      const vaultFile = path.join(vaultOnlyDataDir, 'vault.dpapi.json');
+      const plaintextDup = path.join(vaultOnlyDataDir, 'runtime-credentials.json');
+      const stdoutChunks = [];
+      const child = spawn(
+        process.execPath,
+        [
+          AGENT_SCRIPT,
+          '--host',
+          '127.0.0.1',
+          '--port',
+          '0',
+          '--data-dir',
+          vaultOnlyDataDir,
+          '--allow-root',
+          allowRoot,
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+      child.stdout.on('data', (d) => stdoutChunks.push(d.toString('utf8')));
+      try {
+        const started = Date.now();
+        while (!fs.existsSync(vaultFile) && Date.now() - started < 6000) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        assert.equal(fs.existsSync(vaultFile), true, 'Expected vault.dpapi.json to be created on default startup');
+        assert.equal(fs.existsSync(plaintextDup), false, 'Default startup must NOT write plaintext runtime-credentials.json');
+
+        const vaultJson = JSON.parse(fs.readFileSync(vaultFile, 'utf8'));
+        assert.equal(vaultJson.schemaVersion, 2);
+        assert.equal(vaultJson.operatorToken, undefined, 'Vault metadata must not expose plaintext operatorToken');
+        assert.equal(vaultJson.csrfToken, undefined, 'Vault metadata must not expose plaintext csrfToken');
+        if (process.platform !== 'win32') {
+          assert.equal(vaultJson.protected, false, 'Non-Windows host must report protected: false honestly');
+          assert.equal(vaultJson.method, 'posix-0600');
+        }
+
+        // Wait briefly for startup banner to confirm credentials were NOT exported to plaintext
+        const bannerWait = Date.now();
+        let sawNoExportMsg = false;
+        while (Date.now() - bannerWait < 4000) {
+          const out = stdoutChunks.join('');
+          if (out.includes('Not exported to plaintext') || out.includes('Sealed in')) {
+            sawNoExportMsg = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        assert.equal(sawNoExportMsg, true, 'Expected startup stdout to state credentials were not exported to plaintext');
+        assert.equal(fs.existsSync(plaintextDup), false, 'Default startup must still NOT have written runtime-credentials.json');
+      } finally {
+        if (child.exitCode === null) {
+          child.kill('SIGTERM');
+          await new Promise((resolve) => {
+            child.once('exit', resolve);
+            setTimeout(resolve, 1500);
+          });
+        }
+      }
+      pass('21. default startup creates schemaVersion 2 vault with no plaintext runtime-credentials.json duplicate');
     }
 
     console.log(`\nAll ${results.length} Hostline v0.5.0 MCP & adversarial security tests passed.`);

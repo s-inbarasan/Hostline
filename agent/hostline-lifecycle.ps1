@@ -4,6 +4,8 @@
 .DESCRIPTION
   Manages only a PID recorded in %LOCALAPPDATA%\Hostline\agent.pid after
   verifying that the running process command line belongs to hostline-agent.mjs.
+  Explicitly quotes every Windows command-line argument so paths containing spaces,
+  apostrophes, or trailing backslashes work reliably.
   Never terminates unrelated Node.js processes or modifies developer environments.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action status
@@ -23,7 +25,9 @@ param(
 
   [string]$AllowRoot = '',
 
-  [string[]]$AllowExec = @()
+  [string[]]$AllowExec = @(),
+
+  [switch]$ExportPlaintextCredentials
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +42,50 @@ $PidFile = Join-Path $DataDir 'agent.pid'
 $TaskName = 'HostlineAgent'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $AgentScript = [System.IO.Path]::GetFullPath((Join-Path $ScriptDir 'hostline-agent.mjs'))
+
+function Format-Win32Arg {
+  param([AllowEmptyString()][string]$Value)
+  if ($null -eq $Value) { return '""' }
+  if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') {
+    return $Value
+  }
+  # Exact CommandLineToArgvW escaping for spaces, quotes, and backslashes
+  $escaped = $Value -replace '(\\*)"', '$1$1\"'
+  $escaped = $escaped -replace '(\\+)$', '$1$1'
+  return '"' + $escaped + '"'
+}
+
+function Build-AgentArgumentString {
+  param(
+    [string]$ScriptPath,
+    [int]$ListenPort,
+    [string]$TargetDataDir,
+    [string]$RootPath,
+    [string[]]$ExecAllowlist,
+    [bool]$IncludePlaintextExport
+  )
+  $parts = @(
+    (Format-Win32Arg $ScriptPath),
+    '--host',
+    '127.0.0.1',
+    '--port',
+    ([string]$ListenPort),
+    '--data-dir',
+    (Format-Win32Arg $TargetDataDir)
+  )
+  if ($RootPath) {
+    $parts += @('--allow-root', (Format-Win32Arg $RootPath))
+  }
+  foreach ($execItem in $ExecAllowlist) {
+    if ($execItem) {
+      $parts += @('--allow-exec', (Format-Win32Arg $execItem))
+    }
+  }
+  if ($IncludePlaintextExport) {
+    $parts += '--export-plaintext-credentials'
+  }
+  return ($parts -join ' ')
+}
 
 function Get-VerifiedHostlineProcess {
   if (-not (Test-Path -LiteralPath $PidFile)) {
@@ -92,16 +140,23 @@ function Start-HostlineAgent {
     throw 'Node.js 20+ LTS is required on PATH to start Hostline.'
   }
   New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null
-  $argsList = @($AgentScript, '--host', '127.0.0.1', '--port', [string]$Port, '--data-dir', $DataDir)
-  if ($AllowRoot) {
-    $argsList += @('--allow-root', $AllowRoot)
-  }
-  foreach ($execItem in $AllowExec) {
-    if ($execItem) { $argsList += @('--allow-exec', $execItem) }
-  }
+  $argumentString = Build-AgentArgumentString `
+    -ScriptPath $AgentScript `
+    -ListenPort $Port `
+    -TargetDataDir $DataDir `
+    -RootPath $AllowRoot `
+    -ExecAllowlist $AllowExec `
+    -IncludePlaintextExport ([bool]$ExportPlaintextCredentials)
+
   $stdoutLog = Join-Path $LogsDir 'lifecycle-stdout.log'
   $stderrLog = Join-Path $LogsDir 'lifecycle-stderr.log'
-  $started = Start-Process -FilePath $nodeCmd.Source -ArgumentList $argsList -WindowStyle Hidden -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -PassThru
+  $started = Start-Process `
+    -FilePath $nodeCmd.Source `
+    -ArgumentList $argumentString `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput $stdoutLog `
+    -RedirectStandardError $stderrLog `
+    -PassThru
   Set-Content -LiteralPath $PidFile -Value ([string]$started.Id) -Encoding Ascii -NoNewline
   Start-Sleep -Milliseconds 900
   try {
@@ -138,7 +193,15 @@ switch ($Action) {
       return
     }
     $pwshExe = (Get-Command powershell.exe -ErrorAction Stop).Source
-    $taskAction = New-ScheduledTaskAction -Execute $pwshExe -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Action start -Port $Port"
+    $taskArgs = @(
+      '-NoProfile',
+      '-WindowStyle', 'Hidden',
+      '-ExecutionPolicy', 'Bypass',
+      '-File', (Format-Win32Arg $PSCommandPath),
+      '-Action', 'start',
+      '-Port', ([string]$Port)
+    ) -join ' '
+    $taskAction = New-ScheduledTaskAction -Execute $pwshExe -Argument $taskArgs
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
     Register-ScheduledTask -TaskName $TaskName -Action $taskAction -Trigger $trigger -Settings $settings -Force | Out-Null

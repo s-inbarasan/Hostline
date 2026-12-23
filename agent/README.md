@@ -29,7 +29,9 @@ node agent/hostline-agent.mjs \
 - `--command-timeout-ms <ms>` — Command execution timeout before process-tree termination (default `15000`)
 - `--max-output-bytes <bytes>` — Maximum combined stdout/stderr captured per command (default `65536`)
 - `--token-ttl-days <days>` — Issued client token expiry lifetime (default `90`)
-- `--token-file <path>` — Override startup runtime credentials file location
+- `--token-file <path>` — Explicit opt-in plaintext credentials export path (`0600` / owner-only ACL)
+- `--export-plaintext-credentials` — Explicit opt-in plaintext `runtime-credentials.json` duplicate in `--data-dir` (disabled by default; `vault.dpapi.json` is the primary store)
+- `--reveal-vault` — Unseal `vault.dpapi.json` via Windows DPAPI and print credentials to stdout without writing a plaintext file
 - `--quiet` — Suppress informational stdout startup output
 
 ## MCP Endpoints (`/mcp`)
@@ -40,4 +42,4 @@ node agent/hostline-agent.mjs \
 
 ## Windows Lifecycle Helper
 
-See `agent/hostline-lifecycle.ps1` for safe `start`, `stop`, `restart`, `status`, `install-startup`, and `remove-startup` management.
+See `agent/hostline-lifecycle.ps1` for safe `start`, `stop`, `restart`, `status`, `install-startup`, and `remove-startup` management. Arguments are explicitly quoted via CommandLineToArgvW-compliant `Format-Win32Arg` for paths containing spaces, quotes, or trailing backslashes. Pass `-ExportPlaintextCredentials` only if you deliberately want a plaintext duplicate written alongside `vault.dpapi.json`.

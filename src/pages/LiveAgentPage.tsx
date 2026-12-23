@@ -253,6 +253,7 @@ function LiveAgentConsoleInner() {
                     <p className="text-[11px] text-ink-subtle">Secret vault protection</p>
                     <p className="mt-0.5 font-mono text-ink">
                       {policy.dpapiVaultSealed ? 'Windows DPAPI (CurrentUser)' : 'POSIX 0600 / unsealed'}
+                      {policy.plaintextCredentialsExported ? ' · plaintext export ON' : ''}
                     </p>
                   </div>
                   <div>

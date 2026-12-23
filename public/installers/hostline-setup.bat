@@ -12,36 +12,59 @@ title Hostline Self-Contained Setup (v0.5.0)
 ::
 :: What this script does:
 ::   1. Detects Windows version, architecture, PowerShell, curl/IWR, winget,
-::      Node.js (>= 20), npm, and TCP port ownership.
+::      Node.js (>= 20), npm, Bun (for frozen bun.lock installs), and TCP port.
 ::   2. If Node.js is missing/incompatible, explains and offers winget install,
 ::      then verifies installation afterward.
-::   3. Downloads the latest source ZIP directly from GitHub:
-::      https://github.com/s-inbarasan/Hostline/archive/refs/heads/main.zip
+::   3. Downloads a PINNED release archive by default (tag v0.5.0):
+::      https://github.com/s-inbarasan/Hostline/archive/refs/tags/v0.5.0.zip
+::      Verifies SHA-256 checksum (via --sha256, pinned release hash, or
+::      published .sha256 release sidecar) BEFORE extraction. Unverified
+::      archives or unpinned branches require explicit user opt-in.
 ::   4. Validates the ZIP (size, magic bytes, central directory, Zip-Slip)
 ::      and extracts via built-in PowerShell Expand-Archive into staging.
 ::   5. Validates essential files/dirs and package.json BEFORE replacing any
 ::      existing installation or executing downloaded code.
-::   6. Preserves existing config, credentials, tokens, logs, and audit files.
-::      Backs up existing %LOCALAPPDATA%\Hostline\source before updating and
-::      rolls back automatically if promotion fails.
-::   7. Runs npm install, discovers actual scripts from package.json, and runs
-::      MCP integration tests, TypeScript checks, and production build.
-::   8. Displays individual PASS/FAIL/MISSING results with failure reasons.
-::   9. Offers to launch Hostline only after required checks pass.
+::   6. Preserves existing config, credentials, vault.dpapi.json, logs, and
+::      audit files. Backs up existing %LOCALAPPDATA%\Hostline\source and
+::      AUTOMATICALLY ROLLS BACK on ANY promotion, dependency install, MCP
+::      test, typecheck, or build failure (preserving the failed new source
+::      separately under backups\failed-source-TIMESTAMP for diagnosis).
+::   7. Installs dependencies reproducibly matching CI:
+::      - bun install --frozen-lockfile when bun.lock exists
+::      - npm ci when package-lock.json exists
+::      - fails clearly when no lockfile exists (no floating npm install).
+::   8. Discovers actual scripts from package.json and runs MCP integration
+::      tests, TypeScript checks, and production build.
+::   9. Offers to launch Hostline only after ALL required checks pass.
 ::  10. Saves redacted installation logs under %LOCALAPPDATA%\Hostline\logs.
 ::
 :: Usage:
-::   hostline-setup.bat                  Full interactive setup
-::   hostline-setup.bat --discover-only  Read-only system check (no writes)
-::   hostline-setup.bat --port 48722     Use custom loopback port (1024-65535)
-::   hostline-setup.bat --skip-launch    Skip launch prompt and exit pause
-::   hostline-setup.bat --help           Display this usage guide
+::   hostline-setup.bat                          Full pinned interactive setup
+::   hostline-setup.bat --ref v0.5.0             Specify release tag/SHA/branch
+::   hostline-setup.bat --sha256 <64-hex>        Verify exact archive SHA-256
+::   hostline-setup.bat --allow-unverified-branch Allow unverified/branch archive
+::   hostline-setup.bat --discover-only          Read-only system check
+::   hostline-setup.bat --port 48722             Custom loopback port (1024-65535)
+::   hostline-setup.bat --skip-launch            Skip launch prompt and pause
+::   hostline-setup.bat --help                   Display this usage guide
 :: ============================================================================
 
 set "HL_VERSION=0.5.0"
+set "HL_DEFAULT_REF=v0.5.0"
+set "HL_RELEASE_REF=%HL_DEFAULT_REF%"
+:: Populate HL_PINNED_SHA256 only after publishing the real v0.5.0 release ZIP.
+:: Never place an unverified or placeholder hash here.
+set "HL_PINNED_SHA256="
+set "HL_EXPECTED_SHA256="
+set "HL_ACTUAL_SHA256=none"
+set "HL_SHA256_SOURCE=none"
+set "HL_ALLOW_UNVERIFIED=0"
+set "HL_REF_KIND=tag"
+set "HL_REPO_ZIP_URL="
+set "HL_SIDECAR_SHA_URL="
+
 set "HL_HOST=127.0.0.1"
 set "HL_PORT=48721"
-set "HL_REPO_ZIP_URL=https://github.com/s-inbarasan/Hostline/archive/refs/heads/main.zip"
 set "HL_DISCOVER_ONLY=0"
 set "HL_SKIP_LAUNCH=0"
 set "HL_NODE_MIN=20.0.0"
@@ -50,8 +73,12 @@ set "HL_NODE_STATUS=MISSING"
 set "HL_NODE_VER=none"
 set "HL_NPM_STATUS=MISSING"
 set "HL_NPM_VER=none"
+set "HL_BUN_STATUS=MISSING"
+set "HL_BUN_VER=none"
 set "HL_WINGET_STATUS=MISSING"
 set "HL_WINGET_VER=none"
+set "HL_GIT_STATUS=MISSING"
+set "HL_GIT_VER=none"
 set "HL_PS_STATUS=MISSING"
 set "HL_PS_VER=none"
 set "HL_CURL_STATUS=MISSING"
@@ -61,24 +88,30 @@ set "HL_DL_METHOD=none"
 set "HL_LOGGING=0"
 set "HL_LOG_FILE="
 set "HL_ZIP_FILE="
+set "HL_CHECKSUM_FILE="
 set "HL_STAGE_DIR="
 set "HL_STEP_OUT="
 set "HL_BACKUP_SRC_DIR="
+set "HL_FAILED_SRC_DIR="
 set "HL_EXISTING_SRC=0"
 set "HL_EXISTING_CFG=0"
+set "HL_DID_BACKUP=0"
+set "HL_PROMOTED=0"
+set "HL_ROLLED_BACK=0"
 set "HL_LAUNCHED=0"
 set "HL_INSTALL_STAGE=init"
 set "HL_OVERALL_OK=0"
 
+set "HL_DEPS_CMD=none"
 set "HL_SCR_MCP=MISSING"
 set "HL_SCR_TSC=MISSING"
 set "HL_SCR_BUILD=MISSING"
 set "HL_SCR_AGENT=MISSING"
-set "HL_RES_NPM=SKIPPED"
+set "HL_RES_DEPS=SKIPPED"
 set "HL_RES_MCP=SKIPPED"
 set "HL_RES_TSC=SKIPPED"
 set "HL_RES_BUILD=SKIPPED"
-set "HL_DET_NPM=not run"
+set "HL_DET_DEPS=not run"
 set "HL_DET_MCP=not run"
 set "HL_DET_TSC=not run"
 set "HL_DET_BUILD=not run"
@@ -99,12 +132,38 @@ if /i "%~1"=="--skip-launch" (
     shift
     goto :parse_args
 )
+if /i "%~1"=="--allow-unverified-branch" (
+    set "HL_ALLOW_UNVERIFIED=1"
+    shift
+    goto :parse_args
+)
 if /i "%~1"=="--port" (
     if "%~2"=="" (
         echo [ERROR] Missing port number after --port.
         exit /b 1
     )
     set "HL_PORT=%~2"
+    shift
+    shift
+    goto :parse_args
+)
+if /i "%~1"=="--ref" (
+    if "%~2"=="" (
+        echo [ERROR] Missing tag, commit SHA, or branch name after --ref.
+        exit /b 1
+    )
+    set "HL_RELEASE_REF=%~2"
+    shift
+    shift
+    goto :parse_args
+)
+if /i "%~1"=="--sha256" (
+    if "%~2"=="" (
+        echo [ERROR] Missing 64-character hex digest after --sha256.
+        exit /b 1
+    )
+    set "HL_EXPECTED_SHA256=%~2"
+    set "HL_SHA256_SOURCE=cli"
     shift
     shift
     goto :parse_args
@@ -118,11 +177,17 @@ echo.
 echo   Hostline Self-Contained Windows Setup (v%HL_VERSION%)
 echo   ----------------------------------------------------------------------
 echo   Usage:
-echo     %~nx0                  Full download, validate, install, and verify
-echo     %~nx0 --discover-only  Read-only system inspection (zero disk writes)
-echo     %~nx0 --port ^<num^>     Specify loopback port (default: 48721)
-echo     %~nx0 --skip-launch    Skip launch prompt and final pause
-echo     %~nx0 --help           Show this help message
+echo     %~nx0                          Full pinned setup (default ref: %HL_DEFAULT_REF%)
+echo     %~nx0 --ref ^<tag^|sha^|branch^>   Select release tag, 40-char SHA, or branch
+echo     %~nx0 --sha256 ^<64-hex^>        Require exact SHA-256 checksum before extract
+echo     %~nx0 --allow-unverified-branch Opt in to unpinned branch or missing checksum
+echo     %~nx0 --discover-only          Read-only system inspection (zero disk writes)
+echo     %~nx0 --port ^<num^>             Specify loopback port (default: 48721)
+echo     %~nx0 --skip-launch            Skip launch prompt and final pause
+echo     %~nx0 --help                   Show this help message
+echo.
+echo   Note: For unattended runs when no published sidecar checksum exists, pass
+echo         either --sha256 ^<64-hex^> or explicit --allow-unverified-branch.
 echo.
 exit /b 0
 
@@ -141,7 +206,7 @@ set "HL_LOG_DIR=%LOCALAPPDATA%\Hostline\logs"
 set "HL_BACKUP_DIR=%LOCALAPPDATA%\Hostline\backups"
 set "HL_TMP_DIR=%LOCALAPPDATA%\Hostline\tmp"
 
-:: Validate PowerShell first (required for safe checks, extraction, and validation)
+:: Validate PowerShell first (required for safe checks, hashing, extraction, rollback)
 where powershell.exe >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] Windows PowerShell (powershell.exe^) was not found on PATH.
@@ -157,15 +222,40 @@ if errorlevel 1 (
     exit /b 1
 )
 
+:: Validate release ref and resolve archive + sidecar checksum URLs safely
+for /f "usebackq tokens=1,2,3 delims=|" %%a in (`powershell.exe -NoProfile -Command "$r = [string]$env:HL_RELEASE_REF; if ($r -notmatch '^[A-Za-z0-9._\-]{1,64}$') { exit 2 }; if ($r -match '^[0-9a-fA-F]{40}$') { Write-Output ('commit|https://github.com/s-inbarasan/Hostline/archive/' + $r + '.zip|NONE') } elseif ($r -in @('main','master','develop')) { Write-Output ('branch|https://github.com/s-inbarasan/Hostline/archive/refs/heads/' + $r + '.zip|NONE') } else { Write-Output ('tag|https://github.com/s-inbarasan/Hostline/archive/refs/tags/' + $r + '.zip|https://github.com/s-inbarasan/Hostline/releases/download/' + $r + '/Hostline-' + $r + '.zip.sha256') }" 2^>nul`) do (
+    set "HL_REF_KIND=%%a"
+    set "HL_REPO_ZIP_URL=%%b"
+    set "HL_SIDECAR_SHA_URL=%%c"
+)
+if not defined HL_REPO_ZIP_URL (
+    echo [ERROR] Invalid --ref value "%HL_RELEASE_REF%". Use a tag, 40-char SHA, or branch name.
+    call :maybe_pause
+    exit /b 1
+)
+if "%HL_SIDECAR_SHA_URL%"=="NONE" set "HL_SIDECAR_SHA_URL="
+
+if defined HL_EXPECTED_SHA256 (
+    powershell.exe -NoProfile -Command "if ([string]$env:HL_EXPECTED_SHA256 -cmatch '^[0-9a-fA-F]{64}$') { exit 0 } else { exit 1 }" >nul 2>&1
+    if errorlevel 1 (
+        echo [ERROR] Invalid --sha256 digest. Provide exactly 64 hexadecimal characters.
+        call :maybe_pause
+        exit /b 1
+    )
+) else if /i "%HL_RELEASE_REF%"=="%HL_DEFAULT_REF%" if defined HL_PINNED_SHA256 (
+    set "HL_EXPECTED_SHA256=%HL_PINNED_SHA256%"
+    set "HL_SHA256_SOURCE=pinned"
+)
+
 cls >nul 2>&1
 echo.
 echo   +--------------------------------------------------------------------+
 echo   ^|  Hostline Self-Contained Windows Setup                   v%HL_VERSION%  ^|
-echo   ^|  Downloads, validates, installs, and verifies Hostline locally     ^|
+echo   ^|  Pinned archive, SHA-256 verification, frozen lockfile, rollback   ^|
 echo   +--------------------------------------------------------------------+
 echo.
 echo   No manual ZIP download or extraction is required.
-echo   Working tools, existing configs, credentials, and logs are preserved.
+echo   Working tools, existing configs, DPAPI vault, and logs are preserved.
 echo.
 
 :: ============================================================================
@@ -242,10 +332,11 @@ echo     Invoke-WebReq  : %HL_IWR_STATUS%            (built-in fallback)
 echo     Downloader     : %HL_DL_METHOD%
 echo.
 
-call :check_dep "Node.js" "node"   "-v"        "required" "%HL_NODE_MIN%" "HL_NODE_STATUS" "HL_NODE_VER"
-call :check_dep "npm"     "npm"    "-v"        "optional" ""             "HL_NPM_STATUS"  "HL_NPM_VER"
-call :check_dep "winget"  "winget" "--version" "optional" ""             "HL_WINGET_STATUS" "HL_WINGET_VER"
-call :check_dep "Git"     "git"    "--version" "optional" ""             "HL_GIT_STATUS"  "HL_GIT_VER"
+call :check_dep "Node.js" "node"   "-v"        "required" "%HL_NODE_MIN%" "HL_NODE_STATUS"   "HL_NODE_VER"
+call :check_dep "npm"     "npm"    "-v"        "optional" ""              "HL_NPM_STATUS"    "HL_NPM_VER"
+call :check_dep "Bun"     "bun"    "--version" "optional" ""              "HL_BUN_STATUS"    "HL_BUN_VER"
+call :check_dep "winget"  "winget" "--version" "optional" ""              "HL_WINGET_STATUS" "HL_WINGET_VER"
+call :check_dep "Git"     "git"    "--version" "optional" ""              "HL_GIT_STATUS"    "HL_GIT_VER"
 echo.
 
 :: Port ownership check (never kills unrelated processes)
@@ -287,8 +378,8 @@ echo   ----------------------------------------------------------------------
 if "%HL_NODE_STATUS%"=="OK" (
     echo     [OK] Node.js v%HL_NODE_VER% already meets requirement. Leaving untouched.
 ) else (
-    echo     [!] Node.js v%HL_NODE_MIN% or newer is required to install packages, run
-    echo         verification checks, and start the local Hostline MCP agent.
+    echo     [!] Node.js v%HL_NODE_MIN% or newer is required to run Hostline's MCP
+    echo         agent, verification scripts, and package.json discovery.
     echo         Current status: %HL_NODE_STATUS% (detected: %HL_NODE_VER%^)
     echo.
     if not "%HL_WINGET_STATUS%"=="OK" (
@@ -344,16 +435,29 @@ echo.
 set "HL_INSTALL_STAGE=consent"
 echo   [3/8] Review planned installation actions
 echo   ----------------------------------------------------------------------
+echo     Release ref     : %HL_RELEASE_REF% (%HL_REF_KIND%^)
 echo     Download URL    : %HL_REPO_ZIP_URL%
+if defined HL_EXPECTED_SHA256 (
+    echo     Expected SHA256 : %HL_EXPECTED_SHA256% (%HL_SHA256_SOURCE%^)
+) else if defined HL_SIDECAR_SHA_URL (
+    echo     Checksum check  : Fetch published sidecar %HL_SIDECAR_SHA_URL%
+) else (
+    echo     Checksum check  : NONE supplied (will stop unless opted in^)
+)
 echo     Downloader      : %HL_DL_METHOD% (HTTPS + TLS 1.2)
 echo     Source target   : %HL_SOURCE_DIR%
 echo     Logs folder     : %HL_LOG_DIR%
 echo     Backups folder  : %HL_BACKUP_DIR%
 echo     Loopback URL    : http://%HL_HOST%:%HL_PORT%
 echo.
+if "%HL_REF_KIND%"=="branch" (
+    echo     [WARN] "%HL_RELEASE_REF%" is an unpinned branch, not a versioned release tag.
+    echo            Prefer a pinned release tag (default: %HL_DEFAULT_REF%^).
+    echo.
+)
 if "%HL_EXISTING_SRC%"=="1" (
-    echo     Existing source : FOUND  (will be backed up to backups\source-TIMESTAMP^)
-    echo                       No existing source files are silently deleted.
+    echo     Existing source : FOUND  (backed up; auto-restored on ANY post-promotion failure^)
+    echo                       Failed new source is preserved in backups\failed-source-TIMESTAMP.
 ) else (
     echo     Existing source : NONE   (fresh install^)
 )
@@ -362,11 +466,12 @@ if "%HL_EXISTING_CFG%"=="1" (
 ) else (
     echo     Existing config : NONE   (starter loopback agent.json will be created^)
 )
-echo     Credentials     : Existing tokens, state.json, vault, and logs preserved.
+echo     Dependency mode : Frozen lockfile (bun install --frozen-lockfile or npm ci^)
+echo     Credentials     : Sealed in vault.dpapi.json (no silent plaintext duplicate^)
 echo     Admin rights    : NOT required.
 echo     Remote tunnels  : DISABLED by default.
 echo.
-call :ask_yes_no "  Proceed with download, extraction, npm install, and checks?" HL_PROCEED
+call :ask_yes_no "  Proceed with download, SHA-256 check, extract, frozen install, and checks?" HL_PROCEED
 if "%HL_PROCEED%"=="0" (
     echo.
     echo   Setup cancelled by user. Zero files or settings were modified.
@@ -376,10 +481,10 @@ if "%HL_PROCEED%"=="0" (
 echo.
 
 :: ============================================================================
-:: [4/8] Workspace Prep, ACL Hardening, Log Start & Validated ZIP Download
+:: [4/8] Workspace Prep, ACL Hardening, Log Start, Download & SHA-256 Verify
 :: ============================================================================
 set "HL_INSTALL_STAGE=download"
-echo   [4/8] Preparing workspace and downloading Hostline source ZIP
+echo   [4/8] Preparing workspace and downloading Hostline archive (%HL_RELEASE_REF%)
 echo   ----------------------------------------------------------------------
 for %%d in ("%HL_INSTALL_DIR%" "%HL_CONFIG_DIR%" "%HL_LOG_DIR%" "%HL_BACKUP_DIR%" "%HL_TMP_DIR%") do (
     if not exist "%%~d" (
@@ -409,15 +514,18 @@ if not defined HL_RUN_ID set "HL_RUN_ID=00000000"
 
 set "HL_LOG_FILE=%HL_LOG_DIR%\install-%HL_STAMP%.log"
 set "HL_ZIP_FILE=%HL_TMP_DIR%\hostline-%HL_STAMP%-%HL_RUN_ID%.zip"
+set "HL_CHECKSUM_FILE=%HL_TMP_DIR%\hostline-%HL_STAMP%-%HL_RUN_ID%.sha256"
 set "HL_STAGE_DIR=%HL_TMP_DIR%\stage-%HL_STAMP%-%HL_RUN_ID%"
 set "HL_STEP_OUT=%HL_TMP_DIR%\step-%HL_STAMP%-%HL_RUN_ID%.out"
 set "HL_BACKUP_SRC_DIR=%HL_BACKUP_DIR%\source-%HL_STAMP%"
+set "HL_FAILED_SRC_DIR=%HL_BACKUP_DIR%\failed-source-%HL_STAMP%"
 set "HL_LOGGING=1"
 
 call :log "=== Hostline Self-Contained Setup v%HL_VERSION% ==="
 call :log "STATUS: IN_PROGRESS (if interrupted via Ctrl+C, installation did not complete)"
 call :log "OS: %HL_OS_CAPTION% (Build %HL_OS_BUILD%, %HL_ARCH%)"
-call :log "PowerShell: %HL_PS_VER% | Node.js: %HL_NODE_VER% | npm: %HL_NPM_VER%"
+call :log "PowerShell: %HL_PS_VER% | Node.js: %HL_NODE_VER% | npm: %HL_NPM_VER% | Bun: %HL_BUN_VER%"
+call :log "Release ref: %HL_RELEASE_REF% (%HL_REF_KIND%)"
 call :log "Source URL: %HL_REPO_ZIP_URL%"
 call :log "Target directory: %HL_SOURCE_DIR%"
 
@@ -438,7 +546,7 @@ if "%HL_EXISTING_CFG%"=="0" (
 :: Download ZIP (prefer curl.exe with TLS 1.2 + HTTPS, fallback to Invoke-WebRequest)
 set "HL_DL_OK=0"
 if "%HL_CURL_STATUS%"=="OK" (
-    echo     Downloading via curl.exe...
+    echo     Downloading archive via curl.exe...
     call :log "Downloading ZIP via curl.exe"
     curl.exe --fail --show-error --silent --location --proto "=https" --tlsv1.2 --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 2 --user-agent "Hostline-Setup/%HL_VERSION%" -o "%HL_ZIP_FILE%" "%HL_REPO_ZIP_URL%" > "%HL_STEP_OUT%" 2>&1
     if not errorlevel 1 (
@@ -453,7 +561,7 @@ if "%HL_CURL_STATUS%"=="OK" (
 )
 
 if "%HL_DL_OK%"=="0" if "%HL_IWR_STATUS%"=="OK" (
-    echo     Downloading via PowerShell Invoke-WebRequest...
+    echo     Downloading archive via PowerShell Invoke-WebRequest...
     call :log "Downloading ZIP via PowerShell Invoke-WebRequest"
     powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; if (-not $env:HL_REPO_ZIP_URL.StartsWith('https://')) { throw 'Non-HTTPS download URL rejected.' }; $ProgressPreference='SilentlyContinue'; $r = Invoke-WebRequest -Uri $env:HL_REPO_ZIP_URL -OutFile $env:HL_ZIP_FILE -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 300 -PassThru -ErrorAction Stop; if ($r.StatusCode -and $r.StatusCode -ne 200) { throw ('Unexpected HTTP status: ' + $r.StatusCode) }; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
     if not errorlevel 1 (
@@ -462,17 +570,84 @@ if "%HL_DL_OK%"=="0" if "%HL_IWR_STATUS%"=="OK" (
     ) else (
         call :flush_step_log "HL_DET_TMP"
         if exist "%HL_ZIP_FILE%" del /f /q "%HL_ZIP_FILE%" >nul 2>&1
-        call :fail_exit "download" "Download failed: !HL_DET_TMP!"
+        call :fail_exit "download" "Download failed for ref %HL_RELEASE_REF%: !HL_DET_TMP!"
         exit /b 1
     )
 )
 
 if "%HL_DL_OK%"=="0" (
-    call :fail_exit "download" "Unable to download Hostline ZIP archive."
+    call :fail_exit "download" "Unable to download Hostline archive for ref %HL_RELEASE_REF%."
     exit /b 1
 )
 
+:: Compute SHA-256 of downloaded ZIP BEFORE validation or extraction
+set "HL_INSTALL_STAGE=sha256-verify"
+echo     Computing SHA-256 checksum...
+for /f "usebackq tokens=*" %%h in (`powershell.exe -NoProfile -Command "try { (Get-FileHash -LiteralPath $env:HL_ZIP_FILE -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() } catch { exit 1 }" 2^>nul`) do set "HL_ACTUAL_SHA256=%%h"
+if "%HL_ACTUAL_SHA256%"=="none" (
+    call :cleanup_tmp
+    call :fail_exit "sha256-verify" "Failed to compute SHA-256 checksum of downloaded archive."
+    exit /b 1
+)
+call :log "Computed SHA-256: %HL_ACTUAL_SHA256%"
+echo     Archive SHA-256: %HL_ACTUAL_SHA256%
+
+:: If no explicit/pinned checksum is set, attempt to fetch published release sidecar .sha256
+if not defined HL_EXPECTED_SHA256 if defined HL_SIDECAR_SHA_URL (
+    echo     Fetching published release checksum sidecar...
+    set "HL_SIDE_OK=0"
+    if "%HL_CURL_STATUS%"=="OK" (
+        curl.exe --fail --silent --location --proto "=https" --tlsv1.2 --connect-timeout 15 --max-time 30 --user-agent "Hostline-Setup/%HL_VERSION%" -o "%HL_CHECKSUM_FILE%" "%HL_SIDECAR_SHA_URL%" >nul 2>&1
+        if not errorlevel 1 set "HL_SIDE_OK=1"
+    )
+    if "!HL_SIDE_OK!"=="0" if "%HL_IWR_STATUS%"=="OK" (
+        powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; if (-not $env:HL_SIDECAR_SHA_URL.StartsWith('https://')) { exit 1 }; $ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri $env:HL_SIDECAR_SHA_URL -OutFile $env:HL_CHECKSUM_FILE -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 30 -ErrorAction Stop; exit 0 } catch { exit 1 }" >nul 2>&1
+        if not errorlevel 1 set "HL_SIDE_OK=1"
+    )
+    if "!HL_SIDE_OK!"=="1" if exist "%HL_CHECKSUM_FILE%" (
+        for /f "usebackq tokens=*" %%s in (`powershell.exe -NoProfile -Command "try { $raw = (Get-Content -LiteralPath $env:HL_CHECKSUM_FILE -Raw -ErrorAction Stop).Trim(); $m = [regex]::Match($raw, '^(?:SHA256\s*\([^)]+\)\s*=\s*)?([0-9a-fA-F]{64})(?:\s|$)', [Text.RegularExpressions.RegexOptions]::IgnoreCase); if ($m.Success) { $m.Groups[1].Value.ToLowerInvariant() } else { exit 1 } } catch { exit 1 }" 2^>nul`) do (
+            set "HL_EXPECTED_SHA256=%%s"
+            set "HL_SHA256_SOURCE=release-sidecar"
+        )
+        del /f /q "%HL_CHECKSUM_FILE%" >nul 2>&1
+    )
+)
+
+:: Enforce SHA-256 verification strictly BEFORE extraction
+if defined HL_EXPECTED_SHA256 (
+    powershell.exe -NoProfile -Command "if ([string]::Equals($env:HL_ACTUAL_SHA256.Trim(), $env:HL_EXPECTED_SHA256.Trim(), [StringComparison]::OrdinalIgnoreCase)) { exit 0 } else { exit 1 }" >nul 2>&1
+    if errorlevel 1 (
+        call :log "FAIL: SHA-256 mismatch! expected=%HL_EXPECTED_SHA256% actual=%HL_ACTUAL_SHA256%"
+        echo     [ERROR] SHA-256 CHECKSUM MISMATCH! Refusing to extract archive.
+        echo             Expected (%HL_SHA256_SOURCE%^): %HL_EXPECTED_SHA256%
+        echo             Actual                 : %HL_ACTUAL_SHA256%
+        call :cleanup_tmp
+        call :fail_exit "sha256-mismatch" "SHA-256 verification failed. Downloaded archive deleted."
+        exit /b 1
+    )
+    call :log "PASS: SHA-256 verified (%HL_SHA256_SOURCE%): %HL_ACTUAL_SHA256%"
+    echo     [OK] SHA-256 verified (%HL_SHA256_SOURCE%^).
+) else (
+    echo     [WARN] No pinned or published SHA-256 checksum was available for "%HL_RELEASE_REF%".
+    echo            Computed SHA-256: %HL_ACTUAL_SHA256%
+    call :log "WARN: No checksum available for ref %HL_RELEASE_REF% (actual=%HL_ACTUAL_SHA256%)"
+    if "%HL_ALLOW_UNVERIFIED%"=="1" (
+        call :log "WARN: Proceeding with unverified archive because --allow-unverified-branch was passed."
+        echo     [WARN] Proceeding because --allow-unverified-branch was explicitly specified.
+    ) else (
+        echo            To verify explicitly, re-run with: --sha256 ^<published-64-hex^>
+        call :ask_yes_no "  Continue installing WITHOUT checksum verification?" HL_UNVERIFIED_OK
+        if "!HL_UNVERIFIED_OK!"=="0" (
+            call :cleanup_tmp
+            call :fail_exit "sha256-unverified" "Stopped before extraction: archive checksum could not be verified."
+            exit /b 1
+        )
+        call :log "WARN: User explicitly opted to proceed without checksum verification."
+    )
+)
+
 :: Validate ZIP integrity (non-empty, PK header, ZipFile central directory, Zip-Slip protection)
+set "HL_INSTALL_STAGE=zip-validation"
 echo     Validating ZIP integrity and archive paths...
 powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; if (-not (Test-Path -LiteralPath $env:HL_ZIP_FILE)) { throw 'Downloaded ZIP file is missing.' }; $fi = Get-Item -LiteralPath $env:HL_ZIP_FILE -Force; if ($fi.Length -lt 1024) { throw ('Downloaded ZIP is too small (' + $fi.Length + ' bytes).') }; $fs = [IO.File]::OpenRead($env:HL_ZIP_FILE); try { $hdr = New-Object byte[] 4; if ($fs.Read($hdr,0,4) -ne 4 -or $hdr[0] -ne 0x50 -or $hdr[1] -ne 0x4B -or $hdr[2] -ne 0x03 -or $hdr[3] -ne 0x04) { throw 'File does not have a valid ZIP header (PK).' } } finally { $fs.Dispose() }; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip = [IO.Compression.ZipFile]::OpenRead($env:HL_ZIP_FILE); try { if ($zip.Entries.Count -lt 1) { throw 'ZIP archive is empty.' }; $hasPkg = $false; foreach ($e in $zip.Entries) { $n = $e.FullName; if ($n.Contains([char]0) -or $n.StartsWith('/') -or $n.StartsWith('\') -or $n -match '^[A-Za-z]:' -or ($n -split '[\\/]' -contains '..') -or $n.Contains(':')) { throw ('Unsafe entry path rejected in ZIP: ' + $n) }; if ($n -match '(^|/)package\.json$') { $hasPkg = $true } }; if (-not $hasPkg) { throw 'ZIP archive does not contain package.json.' }; Write-Output ('OK|' + $fi.Length + '|' + $zip.Entries.Count) } finally { $zip.Dispose() }; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
 if errorlevel 1 (
@@ -548,13 +723,19 @@ powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; Move-It
 if errorlevel 1 (
     call :flush_step_log "HL_DET_TMP"
     if "%HL_DID_BACKUP%"=="1" if exist "%HL_BACKUP_SRC_DIR%" if not exist "%HL_SOURCE_DIR%" (
-        powershell.exe -NoProfile -Command "try { Move-Item -LiteralPath $env:HL_BACKUP_SRC_DIR -Destination $env:HL_SOURCE_DIR -ErrorAction Stop } catch { }" >nul 2>&1
-        call :log "Rolled back previous source installation from backup."
+        powershell.exe -NoProfile -Command "try { Move-Item -LiteralPath $env:HL_BACKUP_SRC_DIR -Destination $env:HL_SOURCE_DIR -ErrorAction Stop; exit 0 } catch { exit 1 }" >nul 2>&1
+        if not errorlevel 1 (
+            set "HL_ROLLED_BACK=1"
+            call :log "Rolled back previous source installation from backup after promote failure."
+        ) else (
+            call :log "ROLLBACK FAILED after promote failure; backup preserved at %HL_BACKUP_SRC_DIR%."
+        )
     )
     call :cleanup_tmp
     call :fail_exit "promote" "Failed to move validated source into target directory: !HL_DET_TMP!"
     exit /b 1
 )
+set "HL_PROMOTED=1"
 call :flush_step_log "HL_DET_TMP"
 
 :: Clean up temporary download & staging ONLY after extraction, validation, and promotion succeed
@@ -564,37 +745,105 @@ echo     [OK] Installed source to: %HL_SOURCE_DIR%
 echo.
 
 :: ============================================================================
-:: [6/8] Install Dependencies (npm install)
+:: [6/8] Reproducible Frozen-Lockfile Dependency Install
 :: ============================================================================
-set "HL_INSTALL_STAGE=npm-install"
-echo   [6/8] Installing npm dependencies
+set "HL_INSTALL_STAGE=deps-install"
+echo   [6/8] Installing locked dependencies (matching CI)
 echo   ----------------------------------------------------------------------
 echo     Working dir: %HL_SOURCE_DIR%
-echo     Running: npm install (output logged with secret redaction)...
-call :log "Running npm install in %HL_SOURCE_DIR%"
 
-pushd "%HL_SOURCE_DIR%"
-if errorlevel 1 (
-    call :fail_exit "npm-install" "Failed to enter source directory."
-    exit /b 1
-)
-
-call npm install > "%HL_STEP_OUT%" 2>&1
-set "HL_RC=!errorlevel!"
-popd
-call :flush_step_log "HL_DET_NPM"
-
-if not "%HL_RC%"=="0" (
-    set "HL_RES_NPM=FAIL"
-    call :log "FAIL: npm install exited with code %HL_RC% (!HL_DET_NPM!)"
-    echo     [FAIL] npm install (exit %HL_RC%^): !HL_DET_NPM!
+if exist "%HL_SOURCE_DIR%\bun.lock" (
+    set "HL_DEPS_CMD=bun install --frozen-lockfile"
+    call :check_dep "Bun" "bun" "--version" "optional" "" "HL_BUN_STATUS" "HL_BUN_VER"
+    if not "!HL_BUN_STATUS!"=="OK" (
+        echo     [!] This release locks reproducible dependencies with bun.lock.
+        echo         Matching CI requires: bun install --frozen-lockfile
+        echo         (Plain npm install can fail with ERESOLVE peer conflicts.^)
+        if not "%HL_WINGET_STATUS%"=="OK" (
+            set "HL_RES_DEPS=FAIL"
+            set "HL_DET_DEPS=Bun missing and winget unavailable"
+            call :log "FAIL: bun.lock present, Bun missing, winget unavailable."
+            call :print_summary_and_exit 1
+            exit /b 1
+        )
+        echo.
+        echo     Proposed command (requires your approval^):
+        echo       winget install --id Oven-sh.Bun -e --accept-source-agreements --accept-package-agreements
+        echo.
+        call :ask_yes_no "  Install Bun now via winget for frozen-lockfile install?" HL_BUN_CONFIRM
+        if "!HL_BUN_CONFIRM!"=="0" (
+            set "HL_RES_DEPS=FAIL"
+            set "HL_DET_DEPS=User declined Bun install required by bun.lock"
+            call :log "FAIL: User declined Bun installation."
+            call :print_summary_and_exit 1
+            exit /b 1
+        )
+        winget install --id Oven-sh.Bun -e --accept-source-agreements --accept-package-agreements
+        if errorlevel 1 (
+            set "HL_RES_DEPS=FAIL"
+            set "HL_DET_DEPS=winget failed to install Oven-sh.Bun"
+            call :log "FAIL: winget failed to install Oven-sh.Bun."
+            call :print_summary_and_exit 1
+            exit /b 1
+        )
+        for /f "usebackq tokens=*" %%p in (`powershell.exe -NoProfile -Command "$m=[Environment]::GetEnvironmentVariable('Path','Machine'); $u=[Environment]::GetEnvironmentVariable('Path','User'); Write-Output ($m + ';' + $u + ';' + (Join-Path $env:USERPROFILE '.bun\bin'))" 2^>nul`) do set "PATH=%%p"
+        call :check_dep "Bun" "bun" "--version" "optional" "" "HL_BUN_STATUS" "HL_BUN_VER"
+        if not "!HL_BUN_STATUS!"=="OK" (
+            set "HL_RES_DEPS=FAIL"
+            set "HL_DET_DEPS=Bun could not be verified after winget install"
+            call :log "FAIL: Bun not found on PATH after winget install."
+            call :print_summary_and_exit 1
+            exit /b 1
+        )
+    )
+    echo     Running: bun install --frozen-lockfile (output redacted in log)...
+    call :log "Running bun install --frozen-lockfile in %HL_SOURCE_DIR%"
+    pushd "%HL_SOURCE_DIR%"
+    if errorlevel 1 (
+        set "HL_RES_DEPS=FAIL"
+        set "HL_DET_DEPS=Failed to enter source directory"
+        call :print_summary_and_exit 1
+        exit /b 1
+    )
+    call bun install --frozen-lockfile > "%HL_STEP_OUT%" 2>&1
+    set "HL_RC=!errorlevel!"
+    popd
+) else if exist "%HL_SOURCE_DIR%\package-lock.json" (
+    set "HL_DEPS_CMD=npm ci"
+    echo     Running: npm ci (output redacted in log)...
+    call :log "Running npm ci in %HL_SOURCE_DIR%"
+    pushd "%HL_SOURCE_DIR%"
+    if errorlevel 1 (
+        set "HL_RES_DEPS=FAIL"
+        set "HL_DET_DEPS=Failed to enter source directory"
+        call :print_summary_and_exit 1
+        exit /b 1
+    )
+    call npm ci > "%HL_STEP_OUT%" 2>&1
+    set "HL_RC=!errorlevel!"
+    popd
+) else (
+    set "HL_DEPS_CMD=missing lockfile"
+    set "HL_RES_DEPS=FAIL"
+    set "HL_DET_DEPS=No bun.lock or package-lock.json found"
+    call :log "FAIL: Refusing floating npm install; neither bun.lock nor package-lock.json exists."
+    echo     [FAIL] No bun.lock or package-lock.json found. Refusing unpinned install.
     call :print_summary_and_exit 1
     exit /b 1
 )
-set "HL_RES_NPM=PASS"
-set "HL_DET_NPM=exit 0"
-call :log "PASS: npm install completed."
-echo     [PASS] npm install completed.
+
+call :flush_step_log "HL_DET_DEPS"
+if not "%HL_RC%"=="0" (
+    set "HL_RES_DEPS=FAIL"
+    call :log "FAIL: %HL_DEPS_CMD% exited with code %HL_RC% (!HL_DET_DEPS!)"
+    echo     [FAIL] %HL_DEPS_CMD% (exit %HL_RC%^): !HL_DET_DEPS!
+    call :print_summary_and_exit 1
+    exit /b 1
+)
+set "HL_RES_DEPS=PASS"
+set "HL_DET_DEPS=exit 0"
+call :log "PASS: %HL_DEPS_CMD% completed."
+echo     [PASS] %HL_DEPS_CMD% completed.
 echo.
 
 :: ============================================================================
@@ -684,15 +933,45 @@ powershell.exe -NoProfile -Command "$url='http://'+$env:HL_HOST+':'+$env:HL_PORT
 set "HL_HEALTH=PENDING"
 for /f "usebackq tokens=*" %%h in ("%HL_STEP_OUT%") do set "HL_HEALTH=%%h"
 call :flush_step_log "HL_DET_TMP"
-echo     Agent status   : %HL_HEALTH% (credentials stored locally; never printed here)
+echo     Agent status   : %HL_HEALTH% (credentials sealed in vault.dpapi.json)
 call :print_summary_and_exit 0
 exit /b 0
 
 :: ============================================================================
-:: Summary & Failure Reporting
+:: Rollback & Summary Reporting
 :: ============================================================================
+:rollback_source
+if "%HL_DID_BACKUP%"=="0" (
+    call :log "Post-promotion failure on fresh install; failed source preserved for diagnosis at: %HL_SOURCE_DIR%"
+    echo     [DIAG] Fresh install failed; no previous version existed to restore.
+    echo            Failed source preserved at: %HL_SOURCE_DIR%
+    exit /b 0
+)
+echo.
+echo     [ROLLBACK] Post-promotion step failed (%HL_INSTALL_STAGE%^). Restoring previous source...
+call :log "ROLLBACK: Starting post-promotion rollback (stage=%HL_INSTALL_STAGE%)"
+powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; if (-not (Test-Path -LiteralPath $env:HL_BACKUP_SRC_DIR)) { throw 'Backup source directory is missing.' }; $bItem = Get-Item -LiteralPath $env:HL_BACKUP_SRC_DIR -Force; if (($bItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Backup source path is a reparse point.' }; if (Test-Path -LiteralPath $env:HL_SOURCE_DIR) { $sItem = Get-Item -LiteralPath $env:HL_SOURCE_DIR -Force; if (($sItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Active source path is a reparse point.' }; Move-Item -LiteralPath $env:HL_SOURCE_DIR -Destination $env:HL_FAILED_SRC_DIR -ErrorAction Stop }; Move-Item -LiteralPath $env:HL_BACKUP_SRC_DIR -Destination $env:HL_SOURCE_DIR -ErrorAction Stop; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
+if errorlevel 1 (
+    call :flush_step_log "HL_RB_ERR"
+    call :log "ROLLBACK FAILED: !HL_RB_ERR! | backup=%HL_BACKUP_SRC_DIR% | failed=%HL_FAILED_SRC_DIR%"
+    echo     [ERROR] Automatic rollback failed: !HL_RB_ERR!
+    echo             Previous backup : %HL_BACKUP_SRC_DIR%
+    echo             Active source   : %HL_SOURCE_DIR%
+    echo             Failed preserve : %HL_FAILED_SRC_DIR%
+    exit /b 1
+)
+call :flush_step_log "HL_DET_TMP"
+set "HL_ROLLED_BACK=1"
+call :log "ROLLBACK COMPLETE: Restored %HL_SOURCE_DIR% from backup. Failed build preserved at %HL_FAILED_SRC_DIR%."
+echo     [OK] Previous source restored : %HL_SOURCE_DIR%
+echo     [OK] Failed build preserved   : %HL_FAILED_SRC_DIR%
+exit /b 0
+
 :print_summary_and_exit
 set "S_CODE=%~1"
+if not "%S_CODE%"=="0" if "%HL_PROMOTED%"=="1" (
+    call :rollback_source
+)
 echo.
 echo   +--------------------------------------------------------------------+
 if "%S_CODE%"=="0" (
@@ -700,37 +979,46 @@ if "%S_CODE%"=="0" (
     call :log "STATUS: SUCCESS"
 ) else (
     echo   ^|  Hostline Setup INCOMPLETE / FAILED (stage: %HL_INSTALL_STAGE%^)
-    call :log "STATUS: FAILED (stage=%HL_INSTALL_STAGE%)"
+    call :log "STATUS: FAILED (stage=%HL_INSTALL_STAGE%, rolledBack=%HL_ROLLED_BACK%)"
 )
 echo   +--------------------------------------------------------------------+
 echo.
 echo   Verification Results:
 echo     Check                     Script          Result    Detail
 echo     --------------------------------------------------------------------
-call :print_row "npm install"           "install"       "%HL_RES_NPM%"   "%HL_DET_NPM%"
-call :print_row "MCP integration tests" "%HL_SCR_MCP%"  "%HL_RES_MCP%"   "%HL_DET_MCP%"
-call :print_row "TypeScript checks"     "%HL_SCR_TSC%"  "%HL_RES_TSC%"   "%HL_DET_TSC%"
-call :print_row "Production build"      "%HL_SCR_BUILD%" "%HL_RES_BUILD%" "%HL_DET_BUILD%"
+call :print_row "Dependencies"            "%HL_DEPS_CMD%" "%HL_RES_DEPS%"  "%HL_DET_DEPS%"
+call :print_row "MCP integration tests"   "%HL_SCR_MCP%"  "%HL_RES_MCP%"   "%HL_DET_MCP%"
+call :print_row "TypeScript checks"       "%HL_SCR_TSC%"  "%HL_RES_TSC%"   "%HL_DET_TSC%"
+call :print_row "Production build"        "%HL_SCR_BUILD%" "%HL_RES_BUILD%" "%HL_DET_BUILD%"
 echo.
 echo   Paths:
+echo     Release ref      : %HL_RELEASE_REF% (%HL_REF_KIND%)
+echo     Archive SHA-256  : %HL_ACTUAL_SHA256% (%HL_SHA256_SOURCE%)
 echo     Source directory : %HL_SOURCE_DIR%
 echo     Config file      : %HL_CONFIG_FILE%
-if "%HL_DID_BACKUP%"=="1" echo     Previous backup  : %HL_BACKUP_SRC_DIR%
+if "%HL_ROLLED_BACK%"=="1" (
+    echo     Rollback status  : RESTORED previous source
+    echo     Failed build dir : %HL_FAILED_SRC_DIR%
+) else if "%HL_DID_BACKUP%"=="1" (
+    echo     Previous backup  : %HL_BACKUP_SRC_DIR%
+)
 echo     Install log      : %HL_LOG_FILE%
 echo.
 if "%S_CODE%"=="0" (
     echo   Next steps:
     if "%HL_LAUNCHED%"=="0" echo     - Start agent : pushd "%HL_SOURCE_DIR%" ^&^& npm run %HL_SCR_AGENT%
     echo     - Lifecycle   : powershell -ExecutionPolicy Bypass -File "%HL_SOURCE_DIR%\agent\hostline-lifecycle.ps1" -Action status
-    echo     - Live UI     : https://hostline.vercel.app/live (paste tokens from %HL_INSTALL_DIR%\runtime-credentials.json^)
+    echo     - Reveal keys : node "%HL_SOURCE_DIR%\agent\hostline-agent.mjs" --reveal-vault
+    echo     - Live UI     : https://hostline.vercel.app/live (tokens stay sealed in vault.dpapi.json^)
     echo     - Uninstall   : run hostline-uninstall.bat (never removes Node.js or user projects^)
 ) else (
     echo   Troubleshooting:
     echo     - Inspect the redacted log above: %HL_LOG_FILE%
-    echo     - Network/proxy errors: verify HTTPS access to github.com and registry.npmjs.org.
+    echo     - Checksum errors: verify the published SHA-256 for %HL_RELEASE_REF% or pass --sha256 ^<64-hex^>.
+    echo     - Network/proxy errors: verify HTTPS access to github.com, bun.sh, and registry.npmjs.org.
     echo     - PowerShell errors: confirm Windows PowerShell 5.1+ is enabled.
     echo     - Port conflicts: re-run with --port ^<free-port^> (e.g. 48722^).
-    echo     - Re-run this script anytime; existing config, credentials, and backups are preserved.
+    echo     - Re-run this script anytime; existing config, DPAPI vault, and backups are preserved.
 )
 echo.
 call :cleanup_tmp
@@ -795,6 +1083,7 @@ exit /b 0
 
 :cleanup_tmp
 if defined HL_ZIP_FILE if exist "%HL_ZIP_FILE%" del /f /q "%HL_ZIP_FILE%" >nul 2>&1
+if defined HL_CHECKSUM_FILE if exist "%HL_CHECKSUM_FILE%" del /f /q "%HL_CHECKSUM_FILE%" >nul 2>&1
 if defined HL_STEP_OUT if exist "%HL_STEP_OUT%" del /f /q "%HL_STEP_OUT%" >nul 2>&1
 if defined HL_STAGE_DIR if exist "%HL_STAGE_DIR%" (
     powershell.exe -NoProfile -Command "if (Test-Path -LiteralPath $env:HL_STAGE_DIR) { Remove-Item -LiteralPath $env:HL_STAGE_DIR -Recurse -Force -ErrorAction SilentlyContinue }" >nul 2>&1
@@ -809,7 +1098,11 @@ call :log "STATUS: FAILED (stage=%FX_STAGE%)"
 echo.
 echo     [ERROR] %FX_MSG%
 if defined HL_LOG_FILE echo             Log file: %HL_LOG_FILE%
-if "%HL_DID_BACKUP%"=="1" if exist "%HL_BACKUP_SRC_DIR%" echo             Previous source backup preserved: %HL_BACKUP_SRC_DIR%
+if "%HL_ROLLED_BACK%"=="1" (
+    echo             Previous source restored to: %HL_SOURCE_DIR%
+) else if "%HL_DID_BACKUP%"=="1" if exist "%HL_BACKUP_SRC_DIR%" (
+    echo             Previous source backup preserved: %HL_BACKUP_SRC_DIR%
+)
 echo.
 call :cleanup_tmp
 call :maybe_pause
