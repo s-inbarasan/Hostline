@@ -306,13 +306,9 @@ echo   +--------------------------------------------------------------------+
 echo   Signed native agent binaries for v%HL_VERSION% are not downloaded
 echo   automatically by this preview bootstrapper.
 echo.
-echo   When the signed Windows release archive is published:
-echo     1. Download hostline-agent-%HL_ARCH%-%HL_VERSION%.zip
-echo        from %HL_RELEASE_BASE%
-echo     2. Verify SHA-256 checksum against checksums.txt
-echo     3. Extract binary files into %HL_BIN_DIR%
-echo     4. Run: hostline-agent.exe serve --bind %HL_HOST% --port %HL_PORT%
-echo     5. Open http://%HL_HOST%:%HL_PORT% in Google Chrome
+echo   Native agent installation, checksum verification, service startup,
+echo   and dashboard launch are not implemented in this preview release.
+echo   Do not treat the prepared workspace as a working Hostline installation.
 echo.
 
 :: ============================================================================
@@ -377,6 +373,5 @@ exit /b 0
 set "P_RAW=%~1"
 if not defined P_RAW exit /b 1
 powershell -NoProfile -Command "$p=0; if (($env:P_RAW -cmatch '^[0-9]{1,5}$') -and [int]::TryParse($env:P_RAW,[ref]$p) -and $p -ge 1024 -and $p -le 65535) { exit 0 } else { exit 1 }" >nul 2>&1
-) -and [int]::TryParse($env:P_RAW,[ref]$p) -and $p -ge 1024 -and $p -le 65535) { exit 0 } else { exit 1 }" >nul 2>&1
 if errorlevel 1 exit /b 1
 exit /b 0
