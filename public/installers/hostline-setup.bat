@@ -376,7 +376,7 @@ exit /b 0
 :validate_port
 set "P_RAW=%~1"
 if not defined P_RAW exit /b 1
-powershell -NoProfile -Command "$p=0; if (($env:P_RAW -cmatch '^[0-9]{1,5}
+powershell -NoProfile -Command "$p=0; if (($env:P_RAW -cmatch '^[0-9]{1,5}$') -and [int]::TryParse($env:P_RAW,[ref]$p) -and $p -ge 1024 -and $p -le 65535) { exit 0 } else { exit 1 }" >nul 2>&1
 ) -and [int]::TryParse($env:P_RAW,[ref]$p) -and $p -ge 1024 -and $p -le 65535) { exit 0 } else { exit 1 }" >nul 2>&1
 if errorlevel 1 exit /b 1
 exit /b 0
