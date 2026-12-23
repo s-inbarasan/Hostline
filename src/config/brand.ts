@@ -27,7 +27,7 @@ export const BRAND = {
   uninstallerFilename: 'hostline-uninstall.bat',
   uninstallerPath: '/installers/hostline-uninstall.bat',
   installerSha256Placeholder:
-    'Verification hash published per signed release artifact (preview template — do not deploy unsigned).',
+    'Preview only: no signed release manifest or trusted installer hash has been published.',
   assets: {
     faviconSvg: '/favicon.svg',
     windowsIco: '/hostline.ico',
@@ -37,8 +37,8 @@ export const BRAND = {
     appMark: '/src/assets/images/hostline_app_mark_1798027305962.jpg',
   },
   colors: {
-    accentLight: '#1d4ed8',
-    accentDark: '#3b82f6',
+    accentLight: '#18181b',
+    accentDark: '#f3f4f6',
   },
   copyrightYear: 2026,
 } as const;
