@@ -311,8 +311,7 @@ echo.
 echo   +--------------------------------------------------------------------+
 echo   ^|  PREVIEW RELEASE NOTICE                                            ^|
 echo   +--------------------------------------------------------------------+
-echo   Signed native agent binaries for v%HL_VERSION% are not downloaded
-echo   automatically by this preview bootstrapper.
+echo   This preview bootstrapper does not include or install a native agent binary.
 echo.
 echo   Native agent installation, checksum verification, service startup,
 echo   and dashboard launch are not implemented in this preview release.
@@ -320,12 +319,12 @@ echo   Do not treat the prepared workspace as a working Hostline installation.
 echo.
 
 :: ============================================================================
-:: [7/7] Optional Desktop Shortcut
+:: [7/7] Native Agent Availability
 :: ============================================================================
 echo   [7/7] Native agent availability
 echo   ----------------------------------------------------------------------
 echo     [INFO] This is a discovery/setup preview only.
-echo     No native agent binary is published or installed by this script.
+echo     No native agent binary is bundled or installed by this script.
 echo     No dashboard server is started and no Desktop shortcut is created.
 echo     The URL below remains unavailable until a signed agent release
 echo     is installed and its health endpoint passes verification.
