@@ -144,6 +144,8 @@ export class HostlineAgentClient {
 
     const connect = async () => {
       while (!closed) {
+        const attemptStartedAt = Date.now();
+        let receivedEvent = false;
         try {
           const token = this.config.getAccessToken();
           const csrf = this.config.getCsrfToken();
@@ -174,7 +176,6 @@ export class HostlineAgentClient {
             throw new Error(`Hostline event stream failed with HTTP ${response.status}`);
           }
 
-          retryDelay = 1000;
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
@@ -202,6 +203,7 @@ export class HostlineAgentClient {
               }
 
               if (data.length) {
+                receivedEvent = true;
                 try {
                   onEvent(JSON.parse(data.join('\n')) as AgentEvent);
                 } catch {
@@ -213,6 +215,7 @@ export class HostlineAgentClient {
           if (!closed) throw new Error('Hostline event stream closed unexpectedly.');
         } catch {
           if (closed || controller.signal.aborted) return;
+          if (receivedEvent || Date.now() - attemptStartedAt >= 30000) retryDelay = 1000;
           onError?.();
           await new Promise<void>((resolve) => {
             retryResolve = resolve;
