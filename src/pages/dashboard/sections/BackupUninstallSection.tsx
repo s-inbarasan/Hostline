@@ -13,7 +13,7 @@ export function BackupUninstallSection() {
       schemaVersion: '1.0',
       exportedAt: new Date().toISOString(),
       environment: 'html-dev-preview',
-      note: 'Secrets are never included in plaintext backups; DPAPI keys stay bound to the workstation.',
+      note: 'This sample export contains no real credentials; the native DPAPI vault is not present in this preview.',
       config: JSON.parse(configJson),
       allowedRoots: roots,
       clientMetadata: clients.map(({ clientId, displayName, vendor, allowedToolCategories, timeoutMs }) => ({
@@ -47,7 +47,7 @@ export function BackupUninstallSection() {
         <div className="rounded-lg border border-line bg-canvas p-5">
           <h2 className="font-display text-sm font-semibold text-ink">Configuration backup</h2>
           <p className="mt-2 text-xs leading-relaxed text-ink-muted">
-            Exports <code className="font-mono text-ink">agent.json</code>, allowlisted root paths, and client scope metadata. Private tokens remain sealed inside Windows DPAPI and are excluded from JSON backups.
+            Exports simulated configuration, sample allowlisted roots, and client metadata. It does not read a real agent.json file or any workstation credentials.
           </p>
           <div className="mt-5 flex flex-wrap gap-2.5">
             <button
@@ -64,7 +64,7 @@ export function BackupUninstallSection() {
         <div className="rounded-lg border border-line bg-canvas p-5">
           <h2 className="font-display text-sm font-semibold text-ink">Clean uninstall</h2>
           <p className="mt-2 text-xs leading-relaxed text-ink-muted">
-            Removing Hostline deletes only <code className="font-mono text-ink">{BRAND.installDirWindows}</code> and the optional Desktop shortcut. Project directories and unrelated Windows services are never touched.
+            The preview uninstaller removes only the validated <code className="font-mono text-ink">{BRAND.installDirWindows}</code> workspace and a verified legacy shortcut. It does not stop processes or services.
           </p>
           <div className="mt-5 flex flex-wrap gap-2.5">
             <a
@@ -89,7 +89,7 @@ export function BackupUninstallSection() {
       <ConfirmDialog
         open={confirmUninstall}
         title="Uninstall Hostline (simulation)?"
-        description="In production, uninstall stops the local agent, removes %LOCALAPPDATA%\\Hostline, and removes the Desktop shortcut after confirmation. Your files stay untouched."
+        description="This preview simulates confirmation only. The native agent is not installed; no process, service, file, or shortcut is removed here."
         detailText={BRAND.installDirWindows}
         confirmLabel="Confirm simulation"
         destructive
