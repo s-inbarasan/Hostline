@@ -50,7 +50,7 @@ const SAMPLE_DISCOVERY_LOG = `  +-----------------------------------------------
     Docker         : FOUND     Docker version 27.4.0
     Google Chrome  : FOUND     C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe
 
-  [4/7] Checking loopback binding (127.0.0.1:48721)
+  [4/7] Checking TCP port ownership (48721)
   ----------------------------------------------------------------------
     [OK] No listener currently owns TCP port 48721.
 
