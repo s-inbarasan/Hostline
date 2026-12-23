@@ -10,7 +10,7 @@ const LIFECYCLE_STAGES = [
   { step: '02', stage: 'Inspect Windows & arch', detail: 'Reads OS build and validates x64 or arm64 architecture.', mode: 'Included' },
   { step: '03', stage: 'Enumerate disk metadata', detail: 'Lists drive letters, filesystems, and free space (no file crawl).', mode: 'Included' },
   { step: '04', stage: 'Detect runtimes & Chrome', detail: 'Checks Node.js, Git, PowerShell 7, winget, and Google Chrome.', mode: 'Included' },
-  { step: '05', stage: 'Check port conflicts', detail: `Probes ${BRAND.loopbackHost}:${BRAND.defaultPort} without stopping existing PIDs.`, mode: 'Included' },
+  { step: '05', stage: 'Check port conflicts', detail: `Checks whether TCP port ${BRAND.defaultPort} is occupied by any listener; never stops an existing PID.`, mode: 'Included' },
   { step: '06', stage: 'Display discovery results', detail: 'Prints every detected dependency, volume, and port status.', mode: 'Included' },
   { step: '07', stage: 'Explain planned changes', detail: 'Lists exact directory paths, binding address, and zero-crawl scope.', mode: 'Included' },
   { step: '08', stage: 'Explicit confirmation', detail: 'Exits cleanly with zero changes unless user types "yes".', mode: 'Included' },
@@ -19,7 +19,7 @@ const LIFECYCLE_STAGES = [
   { step: '11', stage: 'Configure vault & roots', detail: 'Generates DPAPI-sealed tokens and empty directory allowlist.', mode: 'Native release' },
   { step: '12', stage: 'Start & verify health', detail: 'Launches agent on loopback and polls /api/v1/health.', mode: 'Native release' },
   { step: '13', stage: 'Open Chrome dashboard', detail: `Opens http://${BRAND.loopbackHost}:${BRAND.defaultPort} in Chrome.`, mode: 'Native release' },
-  { step: '14', stage: 'Optional Desktop shortcut', detail: 'Creates shortcut with hostline.ico only after user prompt.', mode: 'Included' },
+  { step: '14', stage: 'Optional Desktop shortcut', detail: 'Creates a shortcut only after a native agent is installed and its health check succeeds.', mode: 'Native release' },
 ];
 
 const SAMPLE_DISCOVERY_LOG = `  +--------------------------------------------------------------------+
@@ -50,9 +50,9 @@ const SAMPLE_DISCOVERY_LOG = `  +-----------------------------------------------
     Docker         : FOUND     Docker version 27.4.0
     Google Chrome  : FOUND     C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe
 
-  [4/7] Checking loopback binding (127.0.0.1:48721)
+  [4/7] Checking TCP port ownership (48721)
   ----------------------------------------------------------------------
-    [OK] Port 48721 on 127.0.0.1 is free and available.
+    [OK] No listener currently owns TCP port 48721.
 
   [5/7] Review planned changes before continuing
   ----------------------------------------------------------------------
@@ -195,10 +195,10 @@ export function DownloadPage() {
       <section className="border-b border-line py-16">
         <div className="mx-auto max-w-6xl px-6">
           <h2 className="font-display text-xl font-semibold text-ink sm:text-2xl">
-            Complete 14-step installation lifecycle
+            Planned 14-step installation lifecycle
           </h2>
           <p className="mt-2 max-w-2xl text-sm text-ink-muted">
-            Every step that modifies disk state or creates a shortcut requires explicit consent.
+            The preview asks before preparing its workspace. Native release steps remain planned and are not active in this build.
           </p>
 
           <div className="mt-8 overflow-x-auto rounded-lg border border-line">
@@ -233,11 +233,12 @@ export function DownloadPage() {
         <div className="mx-auto grid max-w-6xl gap-8 px-6 md:grid-cols-2">
           <div>
             <h2 className="font-display text-lg font-semibold text-ink">
-              Inspect checksum before running
+              Compute the file fingerprint
             </h2>
             <p className="mt-2 text-sm text-ink-muted">
-              Confirm the SHA-256 hash matches the signed release manifest before executing any
-              installer artifact.
+              This command computes a local fingerprint only. It does not authenticate the file. The preview
+              bootstrapper has no published signature or trusted checksum; only run a copy obtained
+              directly from the Hostline repository after reviewing its contents.
             </p>
             <CodeBlock
               className="mt-4"

@@ -2,7 +2,7 @@
 
 ## Preview Status
 
-The downloadable `hostline-setup.bat` file provided by `/download` is a **discovery-first preview bootstrapper**. It inspects OS metadata, volume capacities, installed runtimes, and port availability on `127.0.0.1:48721`, asks for explicit confirmation, and prepares `%LOCALAPPDATA%\Hostline`. It does not download or execute unsigned binaries, does not crawl personal files, and does not stop unrelated Windows services.
+The downloadable `hostline-setup.bat` file provided by `/download` is a **discovery-first preview bootstrapper**. It inspects OS metadata, volume capacities, installed runtimes, and TCP port ownership, asks for explicit confirmation, and prepares `%LOCALAPPDATA%\Hostline`. It does not download or execute any native agent binaries, does not crawl personal files, and does not stop unrelated Windows services.
 
 ## Intended Native Lifecycle
 
@@ -10,7 +10,7 @@ The downloadable `hostline-setup.bat` file provided by `/download` is a **discov
 2. Verify Windows version and CPU architecture (`x64` or `arm64`).
 3. Enumerate volume metadata (drive letter, label, filesystem, total/free size).
 4. Detect Node.js, Git, PowerShell 7, `winget`, and Chrome.
-5. Check port `48721` on `127.0.0.1` for conflicts without killing existing PIDs.
+5. Conservatively check whether TCP port `48721` is occupied by any listening process; do not terminate existing PIDs.
 6. Present discovered facts and planned filesystem changes.
 7. Require explicit `yes` confirmation before creating directories.
 8. Download and SHA-256 verify signed release archive (native release step).
@@ -22,4 +22,4 @@ The downloadable `hostline-setup.bat` file provided by `/download` is a **discov
 
 ## Uninstall
 
-Run `hostline-uninstall.bat` (or remove `%LOCALAPPDATA%\Hostline` and the optional Desktop shortcut). User project directories and unrelated services are never touched.
+Run `hostline-uninstall.bat` to remove the preview workspace. It validates the target path, refuses reparse-point directories, and removes a legacy shortcut only when its target matches Hostline's former default dashboard URL. It does not stop running processes or services.

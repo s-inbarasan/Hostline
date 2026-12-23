@@ -24,7 +24,7 @@ export function UpdatesMaintenanceSection() {
       <div>
         <h1 className="font-display text-xl font-semibold text-ink">Updates &amp; maintenance</h1>
         <p className="mt-0.5 text-xs text-ink-muted">
-          Signed update verification and background agent lifecycle controls.
+          Preview-only controls for the planned signed updater and native agent lifecycle.
         </p>
       </div>
 
@@ -36,7 +36,7 @@ export function UpdatesMaintenanceSection() {
               ['Current version', BRAND.version],
               ['Channel', BRAND.releaseChannel],
               ['MCP revision', BRAND.protocolVersion],
-              ['Signature policy', 'Detached signature + SHA-256'],
+              ['Target signature policy', 'Detached signature + SHA-256 (not active)'],
               ['Last checked', lastCheck ?? 'Not checked yet'],
             ].map(([k, v]) => (
               <div key={k} className="flex justify-between py-2.5">
@@ -59,7 +59,7 @@ export function UpdatesMaintenanceSection() {
         <div className="rounded-lg border border-line bg-canvas p-5">
           <h2 className="font-display text-sm font-semibold text-ink">Agent process lifecycle</h2>
           <p className="mt-2 text-xs leading-relaxed text-ink-muted">
-            On a real Windows installation, closing your Chrome tab leaves <code className="font-mono text-ink">hostline-agent.exe</code> running in the background. Stopping the agent is always an explicit action below or via Windows service management.
+            In the planned native Windows release, closing your Chrome tab will leave <code className="font-mono text-ink">hostline-agent.exe</code> running in the background. Stopping the agent is always an explicit action below or via Windows service management.
           </p>
 
           <div className="mt-4 rounded-md border border-line bg-surface px-4 py-3 text-xs">

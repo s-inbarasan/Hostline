@@ -1,8 +1,8 @@
 # Security Model — Hostline
 
-Hostline is designed around explicit local consent and strict least-privilege defaults. Because connecting AI clients to a Windows workstation carries real execution risk, security controls are architectural requirements rather than post-hoc toggles.
+The planned native Hostline agent is designed around explicit local consent and strict least-privilege defaults. These controls are not yet implemented by the current web preview. Because connecting AI clients to a Windows workstation carries real execution risk, security controls are architectural requirements rather than post-hoc toggles.
 
-## Core Security Invariants
+## Target Security Invariants (Native Agent Release)
 
 1. **Loopback-only binding by default** — The agent binds exclusively to `127.0.0.1:48721`. LAN exposure requires an explicit opt-in and TLS configuration.
 2. **Remote tunnels disabled by default** — No external ingress port or relay tunnel is opened during installation.
@@ -16,7 +16,7 @@ Hostline is designed around explicit local consent and strict least-privilege de
 
 ## Demonstration Isolation (`/html-dev`)
 
-The `/html-dev` route never contacts host filesystems, executes OS commands, contacts AI APIs, or binds local ports. All terminal output, PID tables, drives, client sessions, and audit logs come from isolated in-memory mock data in `src/data/previewData.ts` and `src/services/previewEngine.ts`.
+The `/html-dev` route never contacts host filesystems, executes OS commands, contacts AI APIs, or binds local ports. All terminal output, PID tables, drives, client sessions, and audit logs come from isolated in-memory mock data in `src/data/previewData.ts` and `src/services/PreviewContext.tsx`.
 
 ## Reporting Vulnerabilities
 

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
 import { usePreview } from '../../../services/PreviewContext';
 import { formatClockTime } from '../../../utils/format';
@@ -7,7 +8,7 @@ export function SecurityPermissionsSection() {
   const { policy, updatePolicy, audit } = usePreview();
   const [newPattern, setNewPattern] = useState('');
 
-  const addPattern = (e: React.FormEvent) => {
+  const addPattern = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = newPattern.trim();
     if (!trimmed) return;
@@ -34,7 +35,7 @@ export function SecurityPermissionsSection() {
       <div>
         <h1 className="font-display text-xl font-semibold text-ink">Security &amp; permissions</h1>
         <p className="mt-0.5 text-xs text-ink-muted">
-          Enforced locally inside the native agent before any filesystem, shell, or process call executes.
+          Preview state only. The native agent and its enforcement engine are not included in this build.
         </p>
       </div>
 
@@ -68,14 +69,14 @@ export function SecurityPermissionsSection() {
             })}
           </div>
           <div className="mt-4 border-t border-line pt-3 text-xs text-ink-muted">
-            DPAPI secret vault: <span className="font-medium text-status-ok">Sealed (CurrentUser)</span>
+            DPAPI vault: <span className="font-medium text-ink-muted">Not implemented in preview</span>
           </div>
         </div>
 
         <div className="rounded-lg border border-line bg-canvas p-5 lg:col-span-6">
           <h2 className="font-display text-sm font-semibold text-ink">Blocked command patterns</h2>
           <p className="mt-1 text-xs text-ink-muted">
-            Matching command strings are rejected immediately before spawning a shell.
+            These patterns are sample policy data only; this preview never spawns a host shell.
           </p>
 
           <form onSubmit={addPattern} className="mt-4 flex gap-2">
@@ -119,7 +120,7 @@ export function SecurityPermissionsSection() {
       {/* Audit Log */}
       <div className="overflow-hidden rounded-lg border border-line bg-canvas">
         <div className="border-b border-line px-5 py-3.5">
-          <h2 className="font-display text-sm font-semibold text-ink">Append-only audit log</h2>
+          <h2 className="font-display text-sm font-semibold text-ink">Sample audit log (in-memory)</h2>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] text-left text-xs">

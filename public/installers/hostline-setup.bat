@@ -33,8 +33,6 @@ set "HL_CONFIG_DIR=%LOCALAPPDATA%\Hostline\config"
 set "HL_CONFIG_FILE=%LOCALAPPDATA%\Hostline\config\agent.json"
 set "HL_LOG_DIR=%LOCALAPPDATA%\Hostline\logs"
 set "HL_BACKUP_DIR=%LOCALAPPDATA%\Hostline\backups"
-set "HL_SHORTCUT=%USERPROFILE%\Desktop\Hostline.lnk"
-set "HL_RELEASE_BASE=https://releases.hostline.dev/v0.4.2-preview"
 
 :: --- Parse optional command-line arguments ---
 :parse_args
@@ -98,13 +96,21 @@ echo.
 :: ============================================================================
 echo   [1/7] Operating system and architecture
 echo   ----------------------------------------------------------------------
-set "HL_OS_CAPTION=Microsoft Windows"
+set "HL_OS_CAPTION=unknown"
 set "HL_OS_BUILD=unknown"
-for /f "usebackq delims=" %%a in (`powershell -NoProfile -Command "try { $os = Get-CimInstance Win32_OperatingSystem; Write-Output ($os.Caption + '|' + $os.BuildNumber) } catch { '' }" 2^>nul`) do (
-    for /f "tokens=1,2 delims=|" %%x in ("%%a") do (
-        if not "%%x"=="" set "HL_OS_CAPTION=%%x"
-        if not "%%y"=="" set "HL_OS_BUILD=%%y"
-    )
+set "HL_OS_SUPPORTED=0"
+for /f "usebackq tokens=1,2,3 delims=|" %%a in (`powershell -NoProfile -Command "try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $b = [int]$os.BuildNumber; $c = [string]$os.Caption; $ok = (($c -match 'Windows 10' -and $b -ge 19045) -or ($c -match 'Windows 11' -and $b -ge 22000)); Write-Output ($c + '|' + $b + '|' + [int]$ok) } catch { exit 1 }" 2^>nul`) do (
+    set "HL_OS_CAPTION=%%a"
+    set "HL_OS_BUILD=%%b"
+    set "HL_OS_SUPPORTED=%%c"
+)
+if not "%HL_OS_SUPPORTED%"=="1" (
+    echo     [ERROR] Hostline preview requires Windows 10 22H2 (build 19045+) or Windows 11.
+    echo             Detected: %HL_OS_CAPTION% (Build %HL_OS_BUILD%).
+    echo             OS detection failed or this Windows version is unsupported.
+    echo.
+    pause
+    exit /b 1
 )
 
 if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
@@ -124,7 +130,12 @@ if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
 )
 
 set "HL_ELEV=Standard user (recommended)"
-net session >nul 2>&1 && set "HL_ELEV=Administrator (elevated)"
+net session >nul 2>&1 && set "HL_ELEV=Administrator (elevated; not required)"
+if not defined LOCALAPPDATA (
+    echo     [ERROR] LOCALAPPDATA is not defined. Cannot determine a safe per-user install path.
+    pause
+    exit /b 1
+)
 
 echo     System       : %HL_OS_CAPTION% (Build %HL_OS_BUILD%)
 echo     Architecture : %HL_ARCH%
@@ -165,9 +176,9 @@ if defined HL_CHROME (
 echo.
 
 :: ============================================================================
-:: [4/7] Loopback Port Availability Check
+:: [4/7] TCP Port Ownership Check
 :: ============================================================================
-echo   [4/7] Checking loopback binding (%HL_HOST%:%HL_PORT%)
+echo   [4/7] Checking TCP port ownership (%HL_PORT%)
 echo   ----------------------------------------------------------------------
 :check_port_loop
 set "HL_PORT_PID="
@@ -178,7 +189,7 @@ for /f "tokens=5" %%p in ('netstat -ano 2^>nul ^| findstr /R /C:":%HL_PORT% " ^|
 if defined HL_PORT_PID (
     set "HL_PORT_PROC=unknown process"
     for /f "tokens=1 delims=," %%n in ('tasklist /FI "PID eq %HL_PORT_PID%" /FO CSV /NH 2^>nul') do set "HL_PORT_PROC=%%~n"
-    echo     [WARN] Port %HL_PORT% is already in use by !HL_PORT_PROC! (PID %HL_PORT_PID%^).
+    echo     [WARN] TCP port %HL_PORT% is already in use by !HL_PORT_PROC! (PID %HL_PORT_PID%^).
     echo            Hostline will NEVER terminate an existing process.
     if "%HL_DISCOVER_ONLY%"=="1" (
         echo.
@@ -203,10 +214,19 @@ if defined HL_PORT_PID (
     set "HL_PORT=!HL_NEW_PORT!"
     goto :check_port_loop
 )
-echo     [OK] Port %HL_PORT% on %HL_HOST% is free and available.
+echo     [OK] No current listener was found on TCP port %HL_PORT%.
 echo.
 
 if "%HL_DISCOVER_ONLY%"=="1" goto :discover_exit
+
+:: Refuse to write through a pre-existing junction/symlink in the app-owned path.
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $baseItem=Get-Item -LiteralPath $env:LOCALAPPDATA -Force; if (($baseItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 12 }; $base=[IO.Path]::GetFullPath($env:LOCALAPPDATA); $target=Join-Path $base 'Hostline'; if (-not [string]::Equals([IO.Path]::GetFullPath($env:HL_INSTALL_DIR),[IO.Path]::GetFullPath($target),[StringComparison]::OrdinalIgnoreCase)) { exit 10 }; $paths=@($target,(Join-Path $target 'bin'),(Join-Path $target 'config'),(Join-Path $target 'logs'),(Join-Path $target 'backups'),(Join-Path $target 'config\agent.json')); foreach($p in $paths){ if(Test-Path -LiteralPath $p){ $item=Get-Item -LiteralPath $p -Force; if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){ exit 11 } } }; exit 0" >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] The Hostline target path contains an unsafe or redirected path.
+    echo         No directories or configuration files were created.
+    pause
+    exit /b 1
+)
 
 :: ============================================================================
 :: [5/7] Existing Installation Check & Planned Changes Summary
@@ -221,11 +241,11 @@ if exist "%HL_CONFIG_FILE%" (
 echo.
 echo     Directories to prepare : %HL_INSTALL_DIR%
 echo                              (bin, config, logs, backups^)
-echo     Local dashboard URL    : http://%HL_HOST%:%HL_PORT%
+echo     Planned agent URL       : http://%HL_HOST%:%HL_PORT% (not active in preview)
 echo     Network binding        : Loopback only (127.0.0.1^)
 echo     Remote tunnel          : DISABLED by default
 echo     Initial allowed roots  : NONE (0 directories exposed^)
-echo     Secret storage         : Windows DPAPI (CurrentUser scope^)
+echo     Secret storage         : Not provisioned in this preview
 echo     Existing services      : Left completely untouched
 echo     Personal files scanned : NONE
 echo.
@@ -269,11 +289,19 @@ for %%d in ("%HL_INSTALL_DIR%" "%HL_BIN_DIR%" "%HL_CONFIG_DIR%" "%HL_LOG_DIR%" "
 )
 
 if not exist "%HL_CONFIG_FILE%" (
-    powershell -NoProfile -Command "$cfg = [ordered]@{ bindHost = '%HL_HOST%'; port = [int]%HL_PORT%; tlsMode = 'loopback-http'; requireOriginMatch = $true; requireCsrfHeader = $true; remoteTunnel = @{ enabled = $false; provider = 'none' }; execution = @{ defaultTimeoutMs = 30000; maxRequestBodyBytes = 2097152; confirmOnDelete = $true; confirmOnProcessTerminate = $true }; allowedRoots = @() }; $json = $cfg | ConvertTo-Json -Depth 5; [System.IO.File]::WriteAllText('%HL_CONFIG_FILE%', $json + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding $false))" 2>nul
+    powershell -NoProfile -Command "try { $ErrorActionPreference='Stop'; $cfg = [ordered]@{ schemaVersion = 1; bindHost = $env:HL_HOST; port = [int]$env:HL_PORT; tlsMode = 'loopback-http'; requireOriginMatch = $true; requireCsrfHeader = $true; remoteTunnel = @{ enabled = $false; provider = 'none' }; execution = @{ defaultTimeoutMs = 30000; maxRequestBodyBytes = 2097152; confirmOnDelete = $true; confirmOnProcessTerminate = $true }; allowedRoots = @() }; $json = $cfg | ConvertTo-Json -Depth 5; $bytes = ([System.Text.UTF8Encoding]::new($false)).GetBytes($json + [Environment]::NewLine); $tmp = $env:HL_CONFIG_FILE + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'; $stream = [System.IO.File]::Open($tmp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None); try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }; [System.IO.File]::Move($tmp, $env:HL_CONFIG_FILE); exit 0 } catch { if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; exit 1 }" >nul 2>&1
+    if errorlevel 1 (
+        echo     [ERROR] Could not create starter config safely. No existing config was overwritten.
+        echo             Directories may have been created; inspect %HL_INSTALL_DIR% before retrying.
+        pause
+        exit /b 1
+    )
     if exist "%HL_CONFIG_FILE%" (
         echo     Created  : %HL_CONFIG_FILE%
     ) else (
-        echo     [WARN] Could not write starter config automatically.
+        echo     [ERROR] Configuration file verification failed.
+        pause
+        exit /b 1
     )
 ) else (
     echo     Kept     : %HL_CONFIG_FILE%
@@ -283,56 +311,34 @@ echo.
 echo   +--------------------------------------------------------------------+
 echo   ^|  PREVIEW RELEASE NOTICE                                            ^|
 echo   +--------------------------------------------------------------------+
-echo   Signed native agent binaries for v%HL_VERSION% are not downloaded
-echo   automatically by this preview bootstrapper.
+echo   This preview bootstrapper does not include or install a native agent binary.
 echo.
-echo   When the signed Windows release archive is published:
-echo     1. Download hostline-agent-%HL_ARCH%-%HL_VERSION%.zip
-echo        from %HL_RELEASE_BASE%
-echo     2. Verify SHA-256 checksum against checksums.txt
-echo     3. Extract binary files into %HL_BIN_DIR%
-echo     4. Run: hostline-agent.exe serve --bind %HL_HOST% --port %HL_PORT%
-echo     5. Open http://%HL_HOST%:%HL_PORT% in Google Chrome
+echo   Native agent installation, checksum verification, service startup,
+echo   and dashboard launch are not implemented in this preview release.
+echo   Do not treat the prepared workspace as a working Hostline installation.
 echo.
 
 :: ============================================================================
-:: [7/7] Optional Desktop Shortcut
+:: [7/7] Native Agent Availability
 :: ============================================================================
-echo   [7/7] Optional Desktop shortcut
+echo   [7/7] Native agent availability
 echo   ----------------------------------------------------------------------
-:confirm_shortcut
-set "HL_MK_SHORTCUT="
-set /p "HL_MK_SHORTCUT=  Create a Desktop shortcut to http://%HL_HOST%:%HL_PORT%? [yes/no]: "
-if /i "!HL_MK_SHORTCUT!"=="yes" goto :create_shortcut
-if /i "!HL_MK_SHORTCUT!"=="y" goto :create_shortcut
-if /i "!HL_MK_SHORTCUT!"=="no" (
-    echo     Skipped Desktop shortcut.
-    goto :finish
-)
-if /i "!HL_MK_SHORTCUT!"=="n" (
-    echo     Skipped Desktop shortcut.
-    goto :finish
-)
-echo     Please type "yes" or "no".
-goto :confirm_shortcut
-
-:create_shortcut
-powershell -NoProfile -Command "try { $ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%HL_SHORTCUT%'); $s.TargetPath = 'http://%HL_HOST%:%HL_PORT%'; $s.Description = 'Hostline Local Dashboard'; if (Test-Path '%HL_INSTALL_DIR%\hostline.ico') { $s.IconLocation = '%HL_INSTALL_DIR%\hostline.ico' }; $s.Save(); exit 0 } catch { exit 1 }" 2>nul
-if errorlevel 1 (
-    echo     [WARN] Unable to create Desktop shortcut automatically.
-) else (
-    echo     Created  : %HL_SHORTCUT%
-)
+echo     [INFO] This is a discovery/setup preview only.
+echo     No native agent binary is bundled or installed by this script.
+echo     No dashboard server is started and no Desktop shortcut is created.
+echo     The URL below remains unavailable until a signed agent release
+echo     is installed and its health endpoint passes verification.
 
 :finish
 echo.
 echo   +--------------------------------------------------------------------+
-echo   ^|  Setup Complete                                                    ^|
+echo   ^|  Preview Workspace Prepared                                       ^|
 echo   +--------------------------------------------------------------------+
 echo     Workspace : %HL_INSTALL_DIR%
 echo     Config    : %HL_CONFIG_FILE%
-echo     Endpoint  : http://%HL_HOST%:%HL_PORT% (loopback-only)
-echo     Uninstall : Run hostline-uninstall.bat to remove Hostline cleanly
+echo     Agent     : NOT INSTALLED
+echo     Dashboard : NOT RUNNING
+echo     Uninstall : Run hostline-uninstall.bat to remove preview files
 echo.
 pause
 endlocal
@@ -372,9 +378,7 @@ exit /b 0
 
 :validate_port
 set "P_RAW=%~1"
-if "%P_RAW%"=="" exit /b 1
-for /f "delims=0123456789" %%x in ("%P_RAW%") do exit /b 1
-set /a "P_NUM=%P_RAW%" 2>nul
-if %P_NUM% LSS 1024 exit /b 1
-if %P_NUM% GTR 65535 exit /b 1
+if not defined P_RAW exit /b 1
+powershell -NoProfile -Command "$p=0; if (($env:P_RAW -cmatch '^[0-9]{1,5}$') -and [int]::TryParse($env:P_RAW,[ref]$p) -and $p -ge 1024 -and $p -le 65535) { exit 0 } else { exit 1 }" >nul 2>&1
+if errorlevel 1 exit /b 1
 exit /b 0

@@ -1,7 +1,13 @@
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions
 chcp 65001 >nul 2>&1
 title Hostline Uninstaller
+
+if not defined LOCALAPPDATA (
+    echo [ERROR] LOCALAPPDATA is not defined. Refusing to guess an uninstall path.
+    pause
+    exit /b 1
+)
 
 set "HL_INSTALL_DIR=%LOCALAPPDATA%\Hostline"
 set "HL_SHORTCUT=%USERPROFILE%\Desktop\Hostline.lnk"
@@ -14,19 +20,31 @@ echo.
 echo   Target folder : %HL_INSTALL_DIR%
 echo   Shortcut      : %HL_SHORTCUT%
 echo.
-echo   Safety guarantee:
-echo     This script only removes Hostline files under %%LOCALAPPDATA%%\Hostline
-echo     and the optional Desktop shortcut. User project directories and
-echo     unrelated Windows services are never modified.
+echo   Safety checks:
+echo     - The target must resolve to exactly %%LOCALAPPDATA%%\Hostline.
+echo     - Reparse-point folders are not followed or recursively removed.
+echo     - A Desktop shortcut is removed only if it targets Hostline's
+echo       former default local dashboard URL.
+echo     - No processes, services, firewall rules, or user project folders
+echo       are stopped or modified.
 echo.
+
+:: Validate the target path before asking for destructive confirmation.
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $baseItem=Get-Item -LiteralPath $env:LOCALAPPDATA -Force; if (($baseItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 12 }; $target=[IO.Path]::GetFullPath($env:HL_INSTALL_DIR).TrimEnd('\'); $expected=[IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Hostline')).TrimEnd('\'); if (-not [string]::Equals($target,$expected,[StringComparison]::OrdinalIgnoreCase)) { exit 10 }; if (Test-Path -LiteralPath $target) { $item=Get-Item -LiteralPath $target -Force; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 11 } }; exit 0" >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Install path validation failed or the target is a reparse point.
+    echo         Nothing was removed. Inspect the path manually before retrying.
+    pause
+    exit /b 1
+)
 
 :confirm_uninstall
 set "HL_CONFIRM="
-set /p "HL_CONFIRM=  Remove Hostline local installation and shortcut? [yes/no]: "
-if /i "!HL_CONFIRM!"=="yes" goto :do_uninstall
-if /i "!HL_CONFIRM!"=="y" goto :do_uninstall
-if /i "!HL_CONFIRM!"=="no" goto :cancelled
-if /i "!HL_CONFIRM!"=="n" goto :cancelled
+set /p "HL_CONFIRM=  Remove the Hostline preview workspace? [yes/no]: "
+if /i "%HL_CONFIRM%"=="yes" goto :do_uninstall
+if /i "%HL_CONFIRM%"=="y" goto :do_uninstall
+if /i "%HL_CONFIRM%"=="no" goto :cancelled
+if /i "%HL_CONFIRM%"=="n" goto :cancelled
 echo   Please type "yes" or "no".
 goto :confirm_uninstall
 
@@ -40,10 +58,23 @@ exit /b 0
 
 :do_uninstall
 echo.
+echo   Removing only validated Hostline preview artifacts...
+
+:: Do not recurse through junctions/symlinks inside the installation directory.
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $target=[IO.Path]::GetFullPath($env:HL_INSTALL_DIR); if (Test-Path -LiteralPath $target) { $links=Get-ChildItem -LiteralPath $target -Force -Recurse -ErrorAction Stop | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }; if ($links) { throw 'Reparse-point entries exist; refusing recursive removal.' }; Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop }" >nul 2>&1
+if errorlevel 1 (
+    echo   [ERROR] Workspace removal failed or contained a reparse point.
+    echo           No shortcut was removed. Inspect the folder manually.
+    pause
+    exit /b 1
+)
+echo   Removed : %HL_INSTALL_DIR%
+
+:: Remove only the exact legacy shortcut created by the previous preview script.
 if exist "%HL_SHORTCUT%" (
-    del /q "%HL_SHORTCUT%" 2>nul
+    powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $ws=New-Object -ComObject WScript.Shell; $s=$ws.CreateShortcut($env:HL_SHORTCUT); if ($s.TargetPath -eq 'http://127.0.0.1:48721') { Remove-Item -LiteralPath $env:HL_SHORTCUT -Force; exit 0 } else { exit 3 }" >nul 2>&1
     if errorlevel 1 (
-        echo   [WARN] Could not remove Desktop shortcut: %HL_SHORTCUT%
+        echo   Kept    : %HL_SHORTCUT% (not verified as a Hostline shortcut)
     ) else (
         echo   Removed : %HL_SHORTCUT%
     )
@@ -51,20 +82,9 @@ if exist "%HL_SHORTCUT%" (
     echo   Absent  : %HL_SHORTCUT%
 )
 
-if exist "%HL_INSTALL_DIR%" (
-    rmdir /s /q "%HL_INSTALL_DIR%" 2>nul
-    if exist "%HL_INSTALL_DIR%" (
-        echo   [WARN] Some files in %HL_INSTALL_DIR% could not be removed.
-        echo           Stop any running Hostline process and retry.
-    ) else (
-        echo   Removed : %HL_INSTALL_DIR%
-    )
-) else (
-    echo   Absent  : %HL_INSTALL_DIR%
-)
-
 echo.
-echo   Done. Hostline local artifacts have been cleaned up.
+echo   Hostline preview workspace removal finished.
+echo   No running processes or services were stopped.
 echo.
 pause
 endlocal

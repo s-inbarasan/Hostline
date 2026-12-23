@@ -87,7 +87,7 @@ export function OverviewSection() {
                   }}
                 />
                 <Area type="monotone" dataKey="mem" name="Memory %" stroke="#64748b" fill="#64748b" fillOpacity={0.08} strokeWidth={1.5} />
-                <Area type="monotone" dataKey="cpu" name="CPU %" stroke="#2563eb" fill="#2563eb" fillOpacity={0.12} strokeWidth={2} />
+                <Area type="monotone" dataKey="cpu" name="CPU %" stroke="#18181b" fill="#18181b" fillOpacity={0.12} strokeWidth={2} />
               </AreaChart>
             </ResponsiveContainer>
           </div>

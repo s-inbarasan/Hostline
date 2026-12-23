@@ -1,3 +1,4 @@
+import type { ComponentType } from 'react';
 import { useParams } from 'react-router-dom';
 import { PreviewProvider } from '../../services/PreviewContext';
 import { DashboardLayout } from './DashboardLayout';
@@ -17,7 +18,7 @@ import { LogsDiagnosticsSection } from './sections/LogsDiagnosticsSection';
 import { UpdatesMaintenanceSection } from './sections/UpdatesMaintenanceSection';
 import { BackupUninstallSection } from './sections/BackupUninstallSection';
 
-const SECTION_MAP: Record<string, React.ComponentType> = {
+const SECTION_MAP: Record<string, ComponentType> = {
   overview: OverviewSection,
   system: SystemDiscoverySection,
   storage: DrivesStorageSection,
