@@ -274,16 +274,14 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
 
   const removeRoot = useCallback(
     (id: string) => {
-      setRoots((prev) => {
-        const target = prev.find((r) => r.id === id);
-        if (target) {
-          appendAudit({ actor: 'local-user', action: 'allowlist.remove', target: target.path, outcome: 'confirmed', requestId: `req_${randomHex(6)}`, severity: 'warning' });
-          pushNotice('info', `Removed ${target.path} from preview allowlist.`);
-        }
-        return prev.filter((r) => r.id !== id);
-      });
+      const target = roots.find((root) => root.id === id);
+      setRoots((prev) => prev.filter((root) => root.id !== id));
+      if (target) {
+        appendAudit({ actor: 'local-user', action: 'allowlist.remove', target: target.path, outcome: 'confirmed', requestId: `req_${randomHex(6)}`, severity: 'warning' });
+        pushNotice('info', `Removed ${target.path} from preview allowlist.`);
+      }
     },
-    [appendAudit, pushNotice]
+    [appendAudit, pushNotice, roots]
   );
 
   const toggleRootAccess = useCallback((id: string) => {
@@ -354,6 +352,7 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
       if (!tool || !client) return;
 
       const requestId = `req_${randomHex(7)}`;
+      const requiresConfirmation = tool.enabled && tool.defaultPolicy === 'confirm' && client.allowedToolCategories.includes(tool.category);
       const denied = !tool.enabled || tool.defaultPolicy !== 'allow' || !client.allowedToolCategories.includes(tool.category);
 
       const newRecord: ToolCallRecord = {
@@ -368,7 +367,7 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         status: denied ? 'denied' : 'running',
         durationMs: denied ? 2 : 0,
         errorMessage: denied
-          ? tool.defaultPolicy === 'confirm'
+          ? requiresConfirmation
             ? `CONFIRMATION_REQUIRED: ${tool.name} was not dispatched because this preview cannot approve real actions.`
             : `PERMISSION_DENIED: ${tool.name} is blocked by policy or client scope.`
           : undefined,
