@@ -33,7 +33,6 @@ set "HL_CONFIG_DIR=%LOCALAPPDATA%\Hostline\config"
 set "HL_CONFIG_FILE=%LOCALAPPDATA%\Hostline\config\agent.json"
 set "HL_LOG_DIR=%LOCALAPPDATA%\Hostline\logs"
 set "HL_BACKUP_DIR=%LOCALAPPDATA%\Hostline\backups"
-set "HL_SHORTCUT=%USERPROFILE%\Desktop\Hostline.lnk"
 
 :: --- Parse optional command-line arguments ---
 :parse_args
@@ -220,6 +219,15 @@ echo.
 
 if "%HL_DISCOVER_ONLY%"=="1" goto :discover_exit
 
+:: Refuse to write through a pre-existing junction/symlink in the app-owned path.
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $base=[IO.Path]::GetFullPath($env:LOCALAPPDATA); $target=Join-Path $base 'Hostline'; if (-not [string]::Equals([IO.Path]::GetFullPath($env:HL_INSTALL_DIR),[IO.Path]::GetFullPath($target),[StringComparison]::OrdinalIgnoreCase)) { exit 10 }; $paths=@($target,(Join-Path $target 'bin'),(Join-Path $target 'config'),(Join-Path $target 'logs'),(Join-Path $target 'backups'),(Join-Path $target 'config\agent.json')); foreach($p in $paths){ if(Test-Path -LiteralPath $p){ $item=Get-Item -LiteralPath $p -Force; if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){ exit 11 } } }; exit 0" >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] The Hostline target path contains an unsafe or redirected path.
+    echo         No directories or configuration files were created.
+    pause
+    exit /b 1
+)
+
 :: ============================================================================
 :: [5/7] Existing Installation Check & Planned Changes Summary
 :: ============================================================================
@@ -281,7 +289,7 @@ for %%d in ("%HL_INSTALL_DIR%" "%HL_BIN_DIR%" "%HL_CONFIG_DIR%" "%HL_LOG_DIR%" "
 )
 
 if not exist "%HL_CONFIG_FILE%" (
-    powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $cfg = [ordered]@{ schemaVersion = 1; bindHost = $env:HL_HOST; port = [int]$env:HL_PORT; tlsMode = 'loopback-http'; requireOriginMatch = $true; requireCsrfHeader = $true; remoteTunnel = @{ enabled = $false; provider = 'none' }; execution = @{ defaultTimeoutMs = 30000; maxRequestBodyBytes = 2097152; confirmOnDelete = $true; confirmOnProcessTerminate = $true }; allowedRoots = @() }; $json = $cfg | ConvertTo-Json -Depth 5; $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($json + [Environment]::NewLine); $stream = [System.IO.File]::Open($env:HL_CONFIG_FILE, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None); try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }" >nul 2>&1
+    powershell -NoProfile -Command "try { $ErrorActionPreference='Stop'; $cfg = [ordered]@{ schemaVersion = 1; bindHost = $env:HL_HOST; port = [int]$env:HL_PORT; tlsMode = 'loopback-http'; requireOriginMatch = $true; requireCsrfHeader = $true; remoteTunnel = @{ enabled = $false; provider = 'none' }; execution = @{ defaultTimeoutMs = 30000; maxRequestBodyBytes = 2097152; confirmOnDelete = $true; confirmOnProcessTerminate = $true }; allowedRoots = @() }; $json = $cfg | ConvertTo-Json -Depth 5; $bytes = ([System.Text.UTF8Encoding]::new($false)).GetBytes($json + [Environment]::NewLine); $stream = [System.IO.File]::Open($env:HL_CONFIG_FILE, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None); try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }; exit 0 } catch { exit 1 }" >nul 2>&1
     if errorlevel 1 (
         echo     [ERROR] Could not create starter config safely. No existing config was overwritten.
         echo             Directories may have been created; inspect %HL_INSTALL_DIR% before retrying.
