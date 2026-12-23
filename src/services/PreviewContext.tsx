@@ -136,6 +136,7 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
   );
 
   const reconnectTimerRef = useRef<number | null>(null);
+  const pendingToolTimersRef = useRef<Map<string, number>>(new Map());
 
   const pushNotice = useCallback((tone: PreviewNotice['tone'], text: string) => {
     const id = `n_${Date.now()}_${randomHex(3)}`;
@@ -196,6 +197,8 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     return () => {
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      for (const timer of pendingToolTimersRef.current.values()) window.clearTimeout(timer);
+      pendingToolTimersRef.current.clear();
     };
   }, []);
 
@@ -351,7 +354,7 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
       if (!tool || !client) return;
 
       const requestId = `req_${randomHex(7)}`;
-      const denied = !tool.enabled || tool.defaultPolicy === 'deny' || !client.allowedToolCategories.includes(tool.category);
+      const denied = !tool.enabled || tool.defaultPolicy !== 'allow' || !client.allowedToolCategories.includes(tool.category);
 
       const newRecord: ToolCallRecord = {
         requestId,
@@ -364,7 +367,11 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         argumentsSummary: `simulated=true target="D:\\Projects"`,
         status: denied ? 'denied' : 'running',
         durationMs: denied ? 2 : 0,
-        errorMessage: denied ? `PERMISSION_DENIED: ${tool.name} is blocked by policy or client scope.` : undefined,
+        errorMessage: denied
+          ? tool.defaultPolicy === 'confirm'
+            ? `CONFIRMATION_REQUIRED: ${tool.name} was not dispatched because this preview cannot approve real actions.`
+            : `PERMISSION_DENIED: ${tool.name} is blocked by policy or client scope.`
+          : undefined,
       };
 
       setToolCalls((prev) => [newRecord, ...prev]);
@@ -376,7 +383,8 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        pendingToolTimersRef.current.delete(requestId);
         const duration = 22 + Math.floor(Math.random() * 190);
         setToolCalls((prev) =>
           prev.map((tc) =>
@@ -389,12 +397,18 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         appendAudit({ actor: client.clientId, action: tool.name, target: 'simulated-workspace', outcome: 'allowed', requestId, severity: 'info' });
         pushNotice('ok', `Simulated ${tool.name} completed in ${duration} ms.`);
       }, 650);
+      pendingToolTimersRef.current.set(requestId, timer);
     },
     [appendAudit, appendLog, clients, connectionState, pushNotice, tools]
   );
 
   const cancelToolCall = useCallback(
     (requestId: string) => {
+      const timer = pendingToolTimersRef.current.get(requestId);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        pendingToolTimersRef.current.delete(requestId);
+      }
       setToolCalls((prev) =>
         prev.map((tc) =>
           tc.requestId === requestId && (tc.status === 'running' || tc.status === 'queued')
@@ -579,7 +593,7 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         JSON.parse(next);
         setConfigJson(next);
         appendAudit({ actor: 'local-user', action: 'config.save', target: 'agent.json (preview)', outcome: 'allowed', requestId: `req_${randomHex(6)}`, severity: 'info' });
-        pushNotice('ok', 'Validated and saved preview configuration.');
+        pushNotice('ok', 'JSON syntax validated and saved in preview state.');
         return { ok: true };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : 'Invalid JSON syntax' };
