@@ -9,7 +9,7 @@ export const BRAND = {
   legalName: 'Hostline Systems',
   domain: 'hostline.dev',
   supportEmail: 'security@hostline.dev',
-  repositoryUrl: 'https://github.com/hostline-dev/hostline',
+  repositoryUrl: 'https://github.com/s-inbarasan/Hostline',
   tagline: 'Local-first Windows orchestration for AI clients.',
   summary:
     'Connect ChatGPT, Claude, Codex, Gemini, and compatible MCP clients to a Windows workstation through an authenticated, loopback-only local agent.',
