@@ -37,6 +37,8 @@ export interface ClientConnection {
   errorRatePercent: number;
   timeoutMs: number;
   tokenExpiresAt: string;
+  externalClientVerified?: boolean;
+  lastExternalInitializeAt?: string | null;
 }
 
 export interface ToolCallRecord {
@@ -73,6 +75,15 @@ export interface ApprovalRequest {
   decidedAt?: string;
   decisionNote?: string;
   decidedBy?: string;
+  details?: {
+    path?: string;
+    destinationPath?: string;
+    executable?: string;
+    resolvedExecutable?: string;
+    args?: string[];
+    cwd?: string;
+    bytesLength?: number;
+  };
 }
 
 export interface ApprovalDecision {
@@ -140,14 +151,19 @@ export interface McpPromptDescriptor {
 export interface McpConnectionTestResult {
   clientId: string;
   checkedAt: string;
+  agentHealthy?: boolean;
   reachable: boolean;
   authValid: boolean;
   handshakeOk: boolean;
+  externalClientVerified?: boolean;
+  lastExternalInitializeAt?: string | null;
   protocolVersion: string | null;
   serverName: string | null;
   toolsDiscovered: string[];
   resourcesDiscovered: string[];
+  capabilities?: Record<string, unknown>;
   latencyMs: number;
+  errorCode?: string;
   errorMessage?: string;
 }
 
@@ -205,6 +221,9 @@ export interface SecurityPolicy {
   confirmOnWrite?: boolean;
   confirmOnExec?: boolean;
   allowedRoots?: string[];
+  allowedExecutables?: string[];
+  allowScriptHosts?: boolean;
+  maxOutputBytes?: number;
 }
 
 export interface AuditEntry {

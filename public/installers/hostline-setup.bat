@@ -1,12 +1,12 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul 2>&1
-title Hostline Setup (v0.4.2-preview)
+title Hostline Setup (v0.5.0)
 
 :: ============================================================================
 :: Hostline Intelligent Dependency Installer & Bootstrapper for Windows
 :: Website  : https://hostline.vercel.app/
-:: Version  : 0.4.2-preview
+:: Version  : 0.5.0
 :: Default  : http://127.0.0.1:48721 (loopback-only)
 ::
 :: Safety guarantees:
@@ -26,7 +26,7 @@ title Hostline Setup (v0.4.2-preview)
 ::   hostline-setup.bat --help           Display this usage guide
 :: ============================================================================
 
-set "HL_VERSION=0.4.2-preview"
+set "HL_VERSION=0.5.0"
 set "HL_HOST=127.0.0.1"
 set "HL_PORT=48721"
 set "HL_DISCOVER_ONLY=0"
@@ -316,7 +316,7 @@ call :log "Selected loopback endpoint: http://%HL_HOST%:%HL_PORT%"
 call :log "Detected Node.js status=%HL_NODE_STATUS% version=%HL_NODE_VER% min=%HL_NODE_MIN%"
 
 if not exist "%HL_CONFIG_FILE%" (
-    powershell -NoProfile -Command "try { $ErrorActionPreference='Stop'; $cfg = [ordered]@{ schemaVersion = 1; bindHost = $env:HL_HOST; port = [int]$env:HL_PORT; tlsMode = 'loopback-http'; requireOriginMatch = $true; requireCsrfHeader = $true; remoteTunnel = @{ enabled = $false; provider = 'none' }; execution = @{ defaultTimeoutMs = 15000; maxRequestBodyBytes = 1048576; confirmOnWrite = $true; confirmOnDelete = $true; confirmOnExec = $true; confirmOnProcessTerminate = $true }; allowedRoots = @() }; $json = $cfg | ConvertTo-Json -Depth 5; $bytes = ([System.Text.UTF8Encoding]::new($false)).GetBytes($json + [Environment]::NewLine); $tmp = $env:HL_CONFIG_FILE + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'; $stream = [System.IO.File]::Open($tmp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None); try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }; [System.IO.File]::Move($tmp, $env:HL_CONFIG_FILE); exit 0 } catch { if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; exit 1 }" >nul 2>&1
+    powershell -NoProfile -Command "try { $ErrorActionPreference='Stop'; $cfg = [ordered]@{ schemaVersion = 1; bindHost = $env:HL_HOST; port = [int]$env:HL_PORT; tlsMode = 'loopback-http'; requireOriginMatch = $true; requireCsrfHeader = $true; remoteTunnel = @{ enabled = $false; provider = 'none' }; execution = @{ defaultTimeoutMs = 15000; maxRequestBodyBytes = 1048576; confirmOnWrite = $true; confirmOnDelete = $true; confirmOnExec = $true; confirmOnProcessTerminate = $true; maxOutputBytes = 65536; allowScriptHosts = $false; allowedExecutables = @() }; allowedRoots = @() }; $json = $cfg | ConvertTo-Json -Depth 5; $bytes = ([System.Text.UTF8Encoding]::new($false)).GetBytes($json + [Environment]::NewLine); $tmp = $env:HL_CONFIG_FILE + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'; $stream = [System.IO.File]::Open($tmp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None); try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }; [System.IO.File]::Move($tmp, $env:HL_CONFIG_FILE); exit 0 } catch { if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; exit 1 }" >nul 2>&1
     if errorlevel 1 (
         call :log "ERROR: Failed to write starter agent.json safely."
         echo     [ERROR] Could not create starter config safely. No existing config was overwritten.
@@ -373,6 +373,15 @@ if not "%HL_NODE_STATUS%"=="OK" (
 :: ============================================================================
 echo   [7/7] Verification and next steps
 echo   ----------------------------------------------------------------------
+:: Harden per-user directory ACLs so other local accounts cannot read Hostline state/logs
+icacls "%HL_INSTALL_DIR%" /inheritance:r /grant:r "%USERDOMAIN%\%USERNAME%:(OI)(CI)(F)" >nul 2>&1
+if errorlevel 1 (
+    call :log "WARN: icacls ACL hardening returned non-zero for %HL_INSTALL_DIR%."
+    echo     [WARN] Could not apply restrictive ACLs automatically on %HL_INSTALL_DIR%.
+) else (
+    call :log "Applied restrictive owner-only ACLs to %HL_INSTALL_DIR%."
+    echo     ACL hardened   : %HL_INSTALL_DIR% (owner-only full control)
+)
 call :log "Setup completed with Node.js status=%HL_NODE_STATUS% version=%HL_NODE_VER%"
 echo     Node.js status : %HL_NODE_STATUS% (%HL_NODE_VER%)
 echo     Config file    : %HL_CONFIG_FILE%
@@ -390,7 +399,10 @@ echo     2. Run: npm run agent
 echo     3. Open %LOCALAPPDATA%\Hostline\runtime-credentials.json
 echo     4. Paste the operatorToken and csrfToken into the /live dashboard
 echo.
-echo   To remove preview workspace files later, run hostline-uninstall.bat.
+echo   Lifecycle helper (Windows start/stop/restart/optional logon task):
+echo     powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action status
+echo.
+echo   Rollback / uninstall: run hostline-uninstall.bat (never removes Node.js or user projects).
 echo.
 pause
 endlocal

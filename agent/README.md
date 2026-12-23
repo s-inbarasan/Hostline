@@ -1,39 +1,43 @@
-# Hostline Local MCP Agent
+# Hostline Local MCP Agent (`v0.5.0`)
 
-A zero-dependency Node.js local agent that implements:
+Zero-dependency Node.js loopback agent implementing MCP Streamable HTTP (`2025-11-05`) with strict server-side security invariants.
 
-- **Loopback-only HTTP & SSE API** (`http://127.0.0.1:48721`) with unique operator Bearer auth, CSRF token checks on mutations, and strict Origin allowlisting.
-- **MCP Streamable HTTP endpoint** (`POST /mcp`, JSON-RPC 2.0, protocol revision `2025-11-05`) with:
-  - `initialize` returning Hostline metadata, official icon URLs (`https://hostline.vercel.app/favicon.svg`, `https://hostline.vercel.app/hostline.ico`), and capabilities.
-  - `tools/list` and `tools/call` (`sys.snapshot`, `storage.volumes`, `fs.list_directory`, `fs.read_file`, `fs.write_file`, `fs.delete_entry`, `term.exec`).
-  - `resources/list` and `resources/read` (`hostline://identity`, `hostline://setup/walkthrough`, `hostline://apps/setup-card`, `hostline://policy/summary`).
-  - `prompts/list` and `prompts/get` (`hostline_setup_walkthrough`).
-- **Explicit operator approval queue**: writes, deletes, and command executions always block pending an explicit `approve` or `deny` decision from the dashboard or operator REST API.
-- **Path confinement & safe execution**: realpath checks with trailing separator boundaries against allowlisted roots; `term.exec` runs `spawn(executable, args, { shell: false })` and blocks direct shell interpreters.
-- **Append-only audit log**: every auth rejection, tool execution, scope denial, approval decision, and cancellation is written to `<data-dir>/audit.jsonl`.
-
-## Run locally
+## Usage
 
 ```bash
-npm run agent
+# Default strict mode (empty executable allowlist)
+node agent/hostline-agent.mjs --allow-root /path/to/workspace
+
+# Explicitly allowlist a specific binary for approval-gated term.exec
+node agent/hostline-agent.mjs \
+  --allow-root /path/to/workspace \
+  --allow-exec /usr/bin/git \
+  --command-timeout-ms 15000 \
+  --max-output-bytes 65536
 ```
 
-Pass custom options if needed:
+### Flags
 
-```bash
-node agent/hostline-agent.mjs --port 48721 --allow-root "C:\Users\You\Projects"
-```
+- `--host <127.0.0.1|::1>` — Loopback bind address (default `127.0.0.1`; non-loopback rejected)
+- `--port <number>` — TCP port (default `48721`; `0` for ephemeral)
+- `--data-dir <path>` — Directory for `config/agent.json`, `state.json`, `vault.dpapi.json`, `logs/agent.log`, and `audit.jsonl`
+- `--allow-root <path>` — Allowlisted filesystem root (repeatable)
+- `--allow-exec <name-or-path>` — Explicitly allowlisted binary for `term.exec` (repeatable; empty by default)
+- `--allow-script-hosts` — Opt-in flag required in addition to `--allow-exec` to permit shell/script hosts
+- `--allowed-origin <origin>` — Additional exact browser `Origin` allowed for dashboard requests
+- `--approval-timeout-ms <ms>` — Pending approval expiration window (default `60000`)
+- `--command-timeout-ms <ms>` — Command execution timeout before process-tree termination (default `15000`)
+- `--max-output-bytes <bytes>` — Maximum combined stdout/stderr captured per command (default `65536`)
+- `--token-ttl-days <days>` — Issued client token expiry lifetime (default `90`)
+- `--token-file <path>` — Override startup runtime credentials file location
+- `--quiet` — Suppress informational stdout startup output
 
-On startup the agent writes freshly generated credentials (mode `0600`) to:
-- Windows: `%LOCALAPPDATA%\Hostline\runtime-credentials.json`
-- macOS / Linux: `~/.local/share/hostline/runtime-credentials.json`
+## MCP Endpoints (`/mcp`)
 
-Use the `operatorToken` and `csrfToken` from that file to connect the live Hostline dashboard at `/live`, and use the individual `clientTokens` entries for each MCP client.
+- `POST /mcp` — JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`), protocol negotiation (`2025-11-05`, `2025-06-18`, `2025-03-26`), generic notifications (`202`), malformed JSON (`400 -32700`), strict `Mcp-Session-Id` validation (`404 SESSION_NOT_FOUND`).
+- `GET /mcp` — Optional SSE stream (`Accept: text/event-stream` required; returns `406` otherwise).
+- `DELETE /mcp` — Clean session termination.
 
-## Run integration tests
+## Windows Lifecycle Helper
 
-```bash
-npm run test:mcp
-```
-
-The test suite spawns a temporary isolated instance on an ephemeral loopback port and validates MCP handshakes, authentication, Origin/CSRF enforcement, tool discovery, resources, path traversal rejection, scope denial, live SSE events, approval-gated writes (approved and denied), cancellation, `Last-Event-ID` reconnect replay, and audit logging.
+See `agent/hostline-lifecycle.ps1` for safe `start`, `stop`, `restart`, `status`, `install-startup`, and `remove-startup` management.

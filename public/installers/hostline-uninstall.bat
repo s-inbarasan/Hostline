@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul 2>&1
-title Hostline Uninstaller
+title Hostline Uninstaller (v0.5.0)
 
 if not defined LOCALAPPDATA (
     echo [ERROR] LOCALAPPDATA is not defined. Refusing to guess an uninstall path.
@@ -69,6 +69,16 @@ if errorlevel 1 (
     exit /b 1
 )
 echo   Removed : %HL_INSTALL_DIR%
+
+:: Remove optional per-user HostlineAgent scheduled task only if registered
+powershell -NoProfile -Command "try { if (Get-ScheduledTask -TaskName 'HostlineAgent' -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName 'HostlineAgent' -Confirm:$false; exit 0 } else { exit 2 } } catch { exit 1 }" >nul 2>&1
+if not errorlevel 1 (
+    echo   Removed : Scheduled task HostlineAgent
+) else if errorlevel 2 (
+    echo   Absent  : Scheduled task HostlineAgent
+) else (
+    echo   Kept    : Could not inspect scheduled task HostlineAgent
+)
 
 :: Remove only the exact legacy shortcut created by the previous preview script.
 if exist "%HL_SHORTCUT%" (

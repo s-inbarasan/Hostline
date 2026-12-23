@@ -21,6 +21,7 @@ function LiveAgentConsoleInner() {
     resources,
     approvals,
     toolCalls,
+    policy,
     audit,
     logs,
     connectionTests,
@@ -239,6 +240,45 @@ function LiveAgentConsoleInner() {
           </div>
         ) : (
           <div className="space-y-5">
+            {policy && (
+              <section className="rounded-lg border border-line bg-canvas p-4">
+                <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <p className="text-[11px] text-ink-subtle">Loopback binding</p>
+                    <p className="mt-0.5 font-mono text-ink">
+                      {policy.bindAddress}:{policy.port}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-ink-subtle">Secret vault protection</p>
+                    <p className="mt-0.5 font-mono text-ink">
+                      {policy.dpapiVaultSealed ? 'Windows DPAPI (CurrentUser)' : 'POSIX 0600 / unsealed'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-ink-subtle">Executable allowlist</p>
+                    <p className="mt-0.5 font-mono text-ink">
+                      {policy.allowedExecutables?.length
+                        ? `${policy.allowedExecutables.length} configured`
+                        : '0 configured (strict default)'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-ink-subtle">Exec limits</p>
+                    <p className="mt-0.5 font-mono text-ink">
+                      {policy.defaultCommandTimeoutMs} ms ·{' '}
+                      {Math.round((policy.maxOutputBytes ?? 65536) / 1024)} KB max
+                    </p>
+                  </div>
+                </div>
+                {policy.allowedExecutables && policy.allowedExecutables.length > 0 && (
+                  <p className="mt-3 border-t border-line pt-2.5 break-all font-mono text-[11px] text-ink-muted">
+                    Allowed binaries: {policy.allowedExecutables.join(' · ')}
+                  </p>
+                )}
+              </section>
+            )}
+
             <div className="hl-scroll flex gap-1 overflow-x-auto border-b border-line pb-2">
               {(
                 [

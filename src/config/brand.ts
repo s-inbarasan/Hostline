@@ -14,7 +14,7 @@ export const BRAND = {
   tagline: 'Local-first Windows orchestration for AI clients.',
   summary:
     'Connect ChatGPT, Claude, Codex, Gemini, and compatible MCP clients to a Windows workstation through an authenticated, loopback-only local agent.',
-  version: '0.4.2-preview',
+  version: '0.5.0',
   protocolVersion: '2025-11-05',
   mcpTransportSpec: 'Streamable HTTP + stdio bridge',
   releaseChannel: 'Preview',

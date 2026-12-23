@@ -1,15 +1,23 @@
 #!/usr/bin/env node
 /**
- * Hostline Local Windows/Cross-Platform MCP Agent (Zero-dependency Node.js runtime)
+ * Hostline Local Windows/Cross-Platform MCP Agent v0.5.0 (Zero-dependency Node.js)
  *
- * Security invariants:
+ * Security invariants enforced server-side:
  * - Binds strictly to loopback (127.0.0.1 or ::1).
- * - Requires unique cryptographic Bearer token (and X-Hostline-CSRF on dashboard mutations).
- * - Enforces strict Origin allowlisting without wildcard CORS.
- * - Uses canonical realpath checks with trailing path separator boundaries for allowlisted roots.
- * - Requires explicit operator approval via dashboard/REST before writes, deletes, or process exec.
- * - Never executes untrusted shell strings (`spawn(..., { shell: false })`).
- * - Appends structured security/tool events to audit.jsonl and streams updates over SSE.
+ * - Requires unique cryptographic Bearer tokens (timing-safe SHA-256 verification)
+ *   and X-Hostline-CSRF on state-changing operator dashboard calls.
+ * - Persists only hashed client tokens & revoked/rotated hashes in state.json (0600 / Windows ACL)
+ *   so revoked/rotated credentials remain rejected across restarts.
+ * - Applies Windows DPAPI (CurrentUser) sealing to vault.dpapi.json and restrictive icacls ACLs.
+ * - Redacts secrets from logs, audit records, and error messages.
+ * - Eliminates TOCTOU on filesystem operations: rejects UNC/ADS/traversal/reparse segments,
+ *   revalidates canonical paths immediately before execution (after approval), reads via O_NOFOLLOW fd,
+ *   and writes via exclusive temp file + fsync + atomic rename.
+ * - Enforces an explicit configurable executable allowlist (empty by default), rejects shell interpreters
+ *   and script hosts unless explicitly opted in, spawns with shell: false, enforces output/time limits,
+ *   and terminates full process trees on timeout or cancellation.
+ * - Implements MCP Streamable HTTP (2025-11-05): POST, GET SSE, DELETE session termination,
+ *   protocol version negotiation, generic JSON-RPC notifications (202), and strict session validation.
  */
 
 import http from 'node:http';
@@ -17,12 +25,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
-const AGENT_VERSION = '0.4.2-preview';
-const PROTOCOL_VERSION = '2025-11-05';
+const AGENT_VERSION = '0.5.0';
+const SUPPORTED_PROTOCOLS = ['2025-11-05', '2025-06-18', '2025-03-26'];
+const PROTOCOL_VERSION = SUPPORTED_PROTOCOLS[0];
 const WEBSITE_URL = 'https://hostline.vercel.app/';
 const REPO_URL = 'https://github.com/s-inbarasan/Hostline';
+
+const SHELL_AND_SCRIPT_HOSTS = new Set([
+  'cmd', 'cmd.exe',
+  'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe',
+  'bash', 'sh', 'zsh', 'fish', 'dash', 'ash', 'ksh',
+  'wscript', 'wscript.exe', 'cscript', 'cscript.exe',
+  'mshta', 'mshta.exe', 'rundll32', 'rundll32.exe', 'regsvr32', 'regsvr32.exe',
+  'wmic', 'wmic.exe', 'diskpart', 'diskpart.exe', 'reg', 'reg.exe',
+  'bcdedit', 'bcdedit.exe', 'certutil', 'certutil.exe', 'bitsadmin', 'bitsadmin.exe',
+]);
 
 // --- CLI parsing ---
 function parseArgs(argv) {
@@ -34,8 +53,13 @@ function parseArgs(argv) {
         ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Hostline')
         : path.join(os.homedir(), '.local', 'share', 'hostline'),
     allowRoots: [],
+    allowExecutables: [],
+    allowScriptHosts: false,
     allowedOrigins: [],
     approvalTimeoutMs: 60000,
+    commandTimeoutMs: 15000,
+    maxOutputBytes: 64 * 1024,
+    tokenTtlDays: 90,
     tokenFile: null,
     quiet: false,
   };
@@ -46,9 +70,17 @@ function parseArgs(argv) {
     else if (arg === '--port' && argv[i + 1]) opts.port = Number(argv[++i]);
     else if (arg === '--data-dir' && argv[i + 1]) opts.dataDir = path.resolve(argv[++i]);
     else if (arg === '--allow-root' && argv[i + 1]) opts.allowRoots.push(path.resolve(argv[++i]));
+    else if (arg === '--allow-exec' && argv[i + 1]) opts.allowExecutables.push(argv[++i]);
+    else if (arg === '--allow-script-hosts') opts.allowScriptHosts = true;
     else if (arg === '--allowed-origin' && argv[i + 1]) opts.allowedOrigins.push(argv[++i]);
     else if (arg === '--approval-timeout-ms' && argv[i + 1]) {
       opts.approvalTimeoutMs = Math.max(100, Math.min(300000, Number(argv[++i]) || 60000));
+    } else if (arg === '--command-timeout-ms' && argv[i + 1]) {
+      opts.commandTimeoutMs = Math.max(200, Math.min(120000, Number(argv[++i]) || 15000));
+    } else if (arg === '--max-output-bytes' && argv[i + 1]) {
+      opts.maxOutputBytes = Math.max(256, Math.min(1024 * 1024, Number(argv[++i]) || 64 * 1024));
+    } else if (arg === '--token-ttl-days' && argv[i + 1]) {
+      opts.tokenTtlDays = Math.max(1, Math.min(365, Number(argv[++i]) || 90));
     } else if (arg === '--token-file' && argv[i + 1]) opts.tokenFile = path.resolve(argv[++i]);
     else if (arg === '--quiet') opts.quiet = true;
     else if (arg === '--help' || arg === '-h') {
@@ -58,11 +90,16 @@ Usage: node agent/hostline-agent.mjs [options]
 Options:
   --host <127.0.0.1|::1>        Loopback bind address (default: 127.0.0.1)
   --port <number>               TCP port (default: 48721, 0 for ephemeral)
-  --data-dir <path>             Directory for config, logs, and audit.jsonl
+  --data-dir <path>             Directory for config, state, logs, and audit.jsonl
   --allow-root <path>           Allowlisted filesystem root (repeatable)
+  --allow-exec <name-or-path>   Explicitly allowlisted executable for term.exec (repeatable)
+  --allow-script-hosts          Allow shell/script hosts if also in --allow-exec
   --allowed-origin <origin>     Additional allowed browser Origin (repeatable)
   --approval-timeout-ms <ms>    Approval expiration timeout (default: 60000)
-  --token-file <path>           Write startup runtime credentials JSON (0600)
+  --command-timeout-ms <ms>     Command execution timeout (default: 15000)
+  --max-output-bytes <bytes>    Max combined stdout/stderr per exec (default: 65536)
+  --token-ttl-days <days>       Issued client token lifetime (default: 90)
+  --token-file <path>           Write startup runtime credentials JSON (0600 / ACL)
   --quiet                       Suppress informational stdout logs`);
       process.exit(0);
     }
@@ -82,9 +119,72 @@ Options:
 
 const config = parseArgs(process.argv.slice(2));
 
-// Ensure directories exist with safe permissions where supported
+// Load optional agent.json configuration from dataDir
+const configDir = path.join(config.dataDir, 'config');
+const agentJsonFile = path.join(configDir, 'agent.json');
+let fileConfig = {};
+if (fs.existsSync(agentJsonFile)) {
+  try {
+    fileConfig = JSON.parse(fs.readFileSync(agentJsonFile, 'utf8')) || {};
+  } catch {
+    fileConfig = {};
+  }
+}
+
+const configuredExecs = [
+  ...(Array.isArray(fileConfig?.execution?.allowedExecutables) ? fileConfig.execution.allowedExecutables : []),
+  ...config.allowExecutables,
+];
+
+function resolveExecutableAbsolute(candidate) {
+  if (typeof candidate !== 'string' || !candidate.trim()) return null;
+  const trimmed = candidate.trim();
+  if (path.isAbsolute(trimmed)) {
+    try {
+      if (fs.existsSync(trimmed) && fs.statSync(trimmed).isFile()) {
+        return fs.realpathSync(trimmed);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  // Search PATH safely without shell
+  const pathEnv = process.env.PATH || '';
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const exts = process.platform === 'win32'
+    ? (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+    : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const full = path.join(dir, process.platform === 'win32' && !trimmed.toLowerCase().endsWith(ext.toLowerCase()) ? trimmed + ext : trimmed);
+      try {
+        if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+          return fs.realpathSync(full);
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+  return null;
+}
+
+const allowedExecutablesResolved = [];
+for (const entry of configuredExecs) {
+  const abs = resolveExecutableAbsolute(entry);
+  if (abs) {
+    const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
+    if (!allowedExecutablesResolved.some((e) => (process.platform === 'win32' ? e.toLowerCase() : e) === key)) {
+      allowedExecutablesResolved.push(abs);
+    }
+  }
+}
+
+// --- Filesystem directories & restrictive permissions ---
 const logsDir = path.join(config.dataDir, 'logs');
 fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
 for (const root of config.allowRoots) {
   fs.mkdirSync(root, { recursive: true });
 }
@@ -97,11 +197,101 @@ const canonicalRoots = config.allowRoots.map((root, idx) => ({
 
 const auditFile = path.join(config.dataDir, 'audit.jsonl');
 const agentLogFile = path.join(logsDir, 'agent.log');
+const stateFile = path.join(config.dataDir, 'state.json');
+const dpapiVaultFile = path.join(config.dataDir, 'vault.dpapi.json');
 const credentialsFile = config.tokenFile || path.join(config.dataDir, 'runtime-credentials.json');
 
-// --- Cryptographic helpers ---
+function hardenFileAcl(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return;
+  if (process.platform === 'win32') {
+    try {
+      const principal = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}` : process.env.USERNAME;
+      if (principal) {
+        spawnSync('icacls', [filePath, '/inheritance:r', '/grant:r', `${principal}:(F)`], {
+          shell: false,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+      }
+    } catch {
+      // Best-effort if icacls is unavailable
+    }
+    return;
+  }
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    // Non-fatal
+  }
+}
+
+function sealWithDpapiIfWindows(plainText) {
+  if (process.platform !== 'win32') {
+    return { protected: false, method: 'posix-0600', ciphertext: null };
+  }
+  try {
+    const res = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "Add-Type -AssemblyName System.Security; $raw=[Console]::In.ReadToEnd(); $b=[Text.Encoding]::UTF8.GetBytes($raw); $enc=[Security.Cryptography.ProtectedData]::Protect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Convert]::ToBase64String($enc))",
+      ],
+      { input: plainText, encoding: 'utf8', shell: false, windowsHide: true, timeout: 5000 }
+    );
+    if (res.status === 0 && res.stdout.trim()) {
+      return { protected: true, method: 'windows-dpapi-current-user', ciphertext: res.stdout.trim() };
+    }
+  } catch {
+    // Fall through cleanly
+  }
+  return { protected: false, method: 'dpapi-unavailable', ciphertext: null };
+}
+
+function writeAtomicPrivateFile(targetPath, content) {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = path.join(dir, `.${path.basename(targetPath)}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+  const fd = fs.openSync(tmpPath, flags, 0o600);
+  try {
+    const buf = Buffer.from(content, 'utf8');
+    fs.writeSync(fd, buf, 0, buf.length);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpPath, targetPath);
+  hardenFileAcl(targetPath);
+}
+
+// --- Secret redaction & crypto ---
+const activeSecrets = new Set();
+
+function registerSecret(secret) {
+  if (typeof secret === 'string' && secret.length >= 12) {
+    activeSecrets.add(secret);
+  }
+}
+
+function redactSecrets(input) {
+  let out = String(input ?? '');
+  out = out.replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, 'Bearer [REDACTED]');
+  for (const s of activeSecrets) {
+    if (out.includes(s)) out = out.split(s).join('[REDACTED]');
+  }
+  return out;
+}
+
 function randomToken(bytes = 32) {
-  return crypto.randomBytes(bytes).toString('base64url');
+  const tok = crypto.randomBytes(bytes).toString('base64url');
+  registerSecret(tok);
+  return tok;
 }
 
 function sha256Hex(value) {
@@ -120,54 +310,55 @@ function makeFingerprint(token) {
   return `sha256:${sha256Hex(token).slice(0, 12)}`;
 }
 
+// Operator credentials (fresh every startup, never hardcoded, never stored plaintext in state.json)
 const operatorToken = randomToken(32);
 const operatorTokenHash = sha256Hex(operatorToken);
 const csrfToken = randomToken(24);
 const csrfTokenHash = sha256Hex(csrfToken);
+const selfTestNonce = randomToken(24);
+const selfTestNonceHash = sha256Hex(selfTestNonce);
+
+function isTrustedSelfTestRequest(req) {
+  const hdr = req.headers['x-hostline-self-test'];
+  return typeof hdr === 'string' && hdr.length > 0 && timingSafeMatch(hdr, selfTestNonceHash);
+}
 
 const startedAtMs = Date.now();
 const startedAtIso = new Date(startedAtMs).toISOString();
 
 // --- State ---
-const sseSubscribers = new Set();
+const sseSubscribers = new Set(); // dashboard SSE subscribers
+const mcpSseSubscribers = new Map(); // clientId -> Set<res>
 const eventBuffer = [];
 let eventSequence = 0;
 
 const auditEntries = [];
 const logEntries = [];
 const toolCalls = [];
-const approvals = new Map(); // approvalId -> ApprovalRequest
-const pendingApprovals = new Map(); // approvalId -> { resolve, reject, timer, abortController }
-const activeExecutions = new Map(); // requestId -> { abortController, record }
+const approvals = new Map();
+const pendingApprovals = new Map();
+const activeExecutions = new Map(); // requestId -> { abortController, record, killProcessTree? }
+const activeSessions = new Map(); // sessionId -> { clientId, createdAt, lastSeenAt, protocolVersion, externalInitialized }
 
 const policy = {
   bindAddress: config.host,
   port: config.port,
   requireOriginMatch: true,
   requireCsrfHeader: true,
-  dpapiVaultSealed: process.platform === 'win32',
+  dpapiVaultSealed: false,
   remoteTunnelEnabled: false,
   maxRequestBodyBytes: 1024 * 1024,
-  defaultCommandTimeoutMs: 15000,
-  blockedCommandPatterns: [
-    'rm -rf /',
-    'format ',
-    'del /s /q c:\\',
-    'remove-item -recurse -force c:\\',
-    'powershell -enc',
-    'invoke-expression',
-    'iex ',
-    'reg delete hklm',
-    'net user',
-    'shutdown',
-    'bcdedit',
-  ],
+  defaultCommandTimeoutMs: config.commandTimeoutMs,
+  maxOutputBytes: config.maxOutputBytes,
+  blockedCommandPatterns: [],
   confirmOnDelete: true,
   confirmOnProcessTerminate: true,
   confirmOnOutsideCwd: true,
   confirmOnWrite: true,
   confirmOnExec: true,
   allowedRoots: canonicalRoots.map((r) => r.path),
+  allowedExecutables: allowedExecutablesResolved,
+  allowScriptHosts: config.allowScriptHosts,
 };
 
 const TOOLS = [
@@ -175,39 +366,31 @@ const TOOLS = [
     name: 'sys.snapshot',
     category: 'system',
     description: 'Read basic local OS, CPU, memory, and uptime metadata without modifying host state.',
-    inputSchemaVersion: '1.0.0',
+    inputSchemaVersion: '1.1.0',
     riskLevel: 'low',
     requiresAllowlist: false,
     defaultPolicy: 'allow',
     enabled: true,
     timeoutMs: 5000,
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      additionalProperties: false,
-    },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'storage.volumes',
     category: 'system',
     description: 'List configured Hostline allowlisted workspace roots.',
-    inputSchemaVersion: '1.0.0',
+    inputSchemaVersion: '1.1.0',
     riskLevel: 'low',
     requiresAllowlist: true,
     defaultPolicy: 'allow',
     enabled: true,
     timeoutMs: 5000,
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      additionalProperties: false,
-    },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'fs.list_directory',
     category: 'filesystem',
-    description: 'List files and folders inside an allowlisted directory.',
-    inputSchemaVersion: '1.0.0',
+    description: 'List entries inside an allowlisted directory without following symlinks.',
+    inputSchemaVersion: '1.1.0',
     riskLevel: 'low',
     requiresAllowlist: true,
     defaultPolicy: 'allow',
@@ -225,8 +408,8 @@ const TOOLS = [
   {
     name: 'fs.read_file',
     category: 'filesystem',
-    description: 'Read a UTF-8 text file inside an allowlisted directory (max 256 KB).',
-    inputSchemaVersion: '1.0.0',
+    description: 'Read a UTF-8 text file inside an allowlisted directory (max 256 KB, O_NOFOLLOW).',
+    inputSchemaVersion: '1.1.0',
     riskLevel: 'low',
     requiresAllowlist: true,
     defaultPolicy: 'allow',
@@ -244,8 +427,8 @@ const TOOLS = [
   {
     name: 'fs.write_file',
     category: 'filesystem',
-    description: 'Create or overwrite a UTF-8 text file inside an allowlisted directory. Requires explicit operator approval.',
-    inputSchemaVersion: '1.0.0',
+    description: 'Atomically create or replace a UTF-8 text file inside an allowlisted root. Revalidates path after explicit operator approval.',
+    inputSchemaVersion: '1.1.0',
     riskLevel: 'high',
     requiresAllowlist: true,
     defaultPolicy: 'confirm',
@@ -256,16 +439,37 @@ const TOOLS = [
       properties: {
         path: { type: 'string', description: 'Absolute file path inside an allowlisted root.' },
         content: { type: 'string', description: 'UTF-8 content to write.' },
+        exclusive: { type: 'boolean', description: 'Fail if destination file already exists.' },
       },
       required: ['path', 'content'],
       additionalProperties: false,
     },
   },
   {
+    name: 'fs.rename_entry',
+    category: 'filesystem',
+    description: 'Rename or move a file inside allowlisted roots. Revalidates source and destination after operator approval.',
+    inputSchemaVersion: '1.1.0',
+    riskLevel: 'high',
+    requiresAllowlist: true,
+    defaultPolicy: 'confirm',
+    enabled: true,
+    timeoutMs: config.approvalTimeoutMs + 10000,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sourcePath: { type: 'string', description: 'Existing file path inside an allowlisted root.' },
+        destinationPath: { type: 'string', description: 'Target file path inside an allowlisted root.' },
+      },
+      required: ['sourcePath', 'destinationPath'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'fs.delete_entry',
     category: 'filesystem',
-    description: 'Delete a single file inside an allowlisted directory. Requires explicit operator approval.',
-    inputSchemaVersion: '1.0.0',
+    description: 'Delete a single regular file (never symlinks) inside an allowlisted root. Revalidates after explicit operator approval.',
+    inputSchemaVersion: '1.1.0',
     riskLevel: 'high',
     requiresAllowlist: true,
     defaultPolicy: 'confirm',
@@ -283,18 +487,18 @@ const TOOLS = [
   {
     name: 'term.exec',
     category: 'terminal',
-    description: 'Run an explicit executable with argument array (no shell) inside an allowlisted cwd. Requires explicit operator approval.',
-    inputSchemaVersion: '1.0.0',
+    description: 'Run an explicitly allowlisted executable with argument array (no shell interpolation) inside an allowlisted cwd after explicit operator approval.',
+    inputSchemaVersion: '1.1.0',
     riskLevel: 'high',
     requiresAllowlist: true,
     defaultPolicy: 'confirm',
     enabled: true,
-    timeoutMs: config.approvalTimeoutMs + 20000,
+    timeoutMs: config.approvalTimeoutMs + config.commandTimeoutMs + 5000,
     inputSchema: {
       type: 'object',
       properties: {
-        executable: { type: 'string', description: 'Executable name or path (e.g. node, git, whoami).' },
-        args: { type: 'array', items: { type: 'string' }, description: 'Argument list passed without shell interpolation.' },
+        executable: { type: 'string', description: 'Allowlisted executable name or absolute path.' },
+        args: { type: 'array', items: { type: 'string' }, description: 'Literal argument list passed with shell: false.' },
         cwd: { type: 'string', description: 'Optional working directory inside an allowlisted root.' },
       },
       required: ['executable'],
@@ -331,7 +535,7 @@ const RESOURCES = [
     uri: 'hostline://policy/summary',
     name: 'policy-summary',
     title: 'Active Security Policy Summary',
-    description: 'Read-only summary of loopback binding, allowlisted roots, and approval requirements (no secrets).',
+    description: 'Read-only summary of loopback binding, allowlisted roots, allowlisted executables, and approval rules (no secrets).',
     mimeType: 'application/json',
   },
 ];
@@ -351,40 +555,8 @@ const PROMPTS = [
   },
 ];
 
-function createDefaultClient(spec) {
-  const token = randomToken(32);
-  const now = new Date().toISOString();
-  const expiresAt = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString();
-  return {
-    record: {
-      clientId: spec.clientId,
-      displayName: spec.displayName,
-      vendor: spec.vendor,
-      iconSlug: spec.iconSlug,
-      sessionId: `sess-${crypto.randomBytes(6).toString('hex')}`,
-      transport: 'streamable-http',
-      status: 'idle',
-      tokenFingerprint: makeFingerprint(token),
-      queueDepth: 0,
-      maxConcurrentCalls: 4,
-      allowedToolCategories: spec.allowedToolCategories,
-      allowedRootIds: canonicalRoots.map((r) => r.id),
-      lastHeartbeatAt: now,
-      totalCalls: 0,
-      errorRatePercent: 0,
-      timeoutMs: config.approvalTimeoutMs,
-      tokenExpiresAt: expiresAt,
-    },
-    tokenHash: sha256Hex(token),
-    issuedToken: token,
-    errorCount: 0,
-  };
-}
-
-const clients = new Map();
-const initialClientCredentials = {};
-
-for (const spec of [
+// --- Persistent hashed client store (survives restarts without saving plaintext secrets) ---
+const DEFAULT_CLIENT_SPECS = [
   {
     clientId: 'claude-desktop',
     displayName: 'Claude Desktop',
@@ -413,27 +585,165 @@ for (const spec of [
     iconSlug: 'chatgpt',
     allowedToolCategories: ['system', 'filesystem'],
   },
-]) {
-  const entry = createDefaultClient(spec);
-  clients.set(entry.record.clientId, entry);
-  initialClientCredentials[entry.record.clientId] = entry.issuedToken;
+];
+
+const clients = new Map();
+const initialClientCredentials = {};
+// Self-test runtime map (memory only, never persisted to state.json or exposed in GET /clients)
+const selfTestTokens = new Map();
+
+function createClientEntry(spec, existingPersisted = null) {
+  const now = new Date().toISOString();
+  if (existingPersisted && existingPersisted.tokenHash) {
+    return {
+      record: {
+        clientId: spec.clientId,
+        displayName: existingPersisted.displayName || spec.displayName,
+        vendor: existingPersisted.vendor || spec.vendor,
+        iconSlug: existingPersisted.iconSlug || spec.iconSlug,
+        sessionId: `sess-${crypto.randomBytes(6).toString('hex')}`,
+        transport: 'streamable-http',
+        status: existingPersisted.status === 'revoked' || existingPersisted.status === 'paused'
+          ? existingPersisted.status
+          : 'idle',
+        tokenFingerprint: existingPersisted.tokenFingerprint,
+        queueDepth: 0,
+        maxConcurrentCalls: 4,
+        allowedToolCategories: Array.isArray(existingPersisted.allowedToolCategories)
+          ? existingPersisted.allowedToolCategories
+          : spec.allowedToolCategories,
+        allowedRootIds: canonicalRoots.map((r) => r.id),
+        lastHeartbeatAt: existingPersisted.lastHeartbeatAt || now,
+        totalCalls: Number(existingPersisted.totalCalls || 0),
+        errorRatePercent: Number(existingPersisted.errorRatePercent || 0),
+        timeoutMs: config.approvalTimeoutMs,
+        tokenExpiresAt: existingPersisted.tokenExpiresAt || new Date(Date.now() + config.tokenTtlDays * 24 * 3600 * 1000).toISOString(),
+        externalClientVerified: Boolean(existingPersisted.externalClientVerified),
+        lastExternalInitializeAt: existingPersisted.lastExternalInitializeAt || null,
+      },
+      tokenHash: existingPersisted.tokenHash,
+      previousTokenHashes: Array.isArray(existingPersisted.previousTokenHashes)
+        ? existingPersisted.previousTokenHashes
+        : [],
+      errorCount: Number(existingPersisted.errorCount || 0),
+    };
+  }
+
+  const token = randomToken(32);
+  const expiresAt = new Date(Date.now() + config.tokenTtlDays * 24 * 3600 * 1000).toISOString();
+  selfTestTokens.set(spec.clientId, token);
+  initialClientCredentials[spec.clientId] = token;
+  return {
+    record: {
+      clientId: spec.clientId,
+      displayName: spec.displayName,
+      vendor: spec.vendor,
+      iconSlug: spec.iconSlug,
+      sessionId: `sess-${crypto.randomBytes(6).toString('hex')}`,
+      transport: 'streamable-http',
+      status: 'idle',
+      tokenFingerprint: makeFingerprint(token),
+      queueDepth: 0,
+      maxConcurrentCalls: 4,
+      allowedToolCategories: spec.allowedToolCategories,
+      allowedRootIds: canonicalRoots.map((r) => r.id),
+      lastHeartbeatAt: now,
+      totalCalls: 0,
+      errorRatePercent: 0,
+      timeoutMs: config.approvalTimeoutMs,
+      tokenExpiresAt: expiresAt,
+      externalClientVerified: false,
+      lastExternalInitializeAt: null,
+    },
+    tokenHash: sha256Hex(token),
+    previousTokenHashes: [],
+    errorCount: 0,
+  };
+}
+
+function loadPersistedState() {
+  if (!fs.existsSync(stateFile)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function persistState() {
+  const serialized = {
+    schemaVersion: 2,
+    agentVersion: AGENT_VERSION,
+    updatedAt: new Date().toISOString(),
+    clients: Array.from(clients.values()).map((c) => ({
+      clientId: c.record.clientId,
+      displayName: c.record.displayName,
+      vendor: c.record.vendor,
+      iconSlug: c.record.iconSlug,
+      status: c.record.status === 'connected' ? 'idle' : c.record.status,
+      tokenHash: c.tokenHash,
+      previousTokenHashes: c.previousTokenHashes.slice(-20),
+      tokenFingerprint: c.record.tokenFingerprint,
+      tokenExpiresAt: c.record.tokenExpiresAt,
+      allowedToolCategories: c.record.allowedToolCategories,
+      lastHeartbeatAt: c.record.lastHeartbeatAt,
+      totalCalls: c.record.totalCalls,
+      errorRatePercent: c.record.errorRatePercent,
+      errorCount: c.errorCount,
+      externalClientVerified: Boolean(c.record.externalClientVerified),
+      lastExternalInitializeAt: c.record.lastExternalInitializeAt || null,
+    })),
+  };
+  try {
+    writeAtomicPrivateFile(stateFile, JSON.stringify(serialized, null, 2));
+  } catch (err) {
+    recordLog('WARN', 'state', `Failed to persist state.json: ${err.message}`);
+  }
+}
+
+const persistedState = loadPersistedState();
+const persistedById = new Map(
+  Array.isArray(persistedState?.clients) ? persistedState.clients.map((c) => [c.clientId, c]) : []
+);
+
+for (const spec of DEFAULT_CLIENT_SPECS) {
+  const existing = persistedById.get(spec.clientId) || null;
+  const entry = createClientEntry(spec, existing);
+  clients.set(spec.clientId, entry);
+  persistedById.delete(spec.clientId);
+}
+// Restore any custom created clients
+for (const custom of persistedById.values()) {
+  if (!custom?.clientId || !custom?.tokenHash) continue;
+  const entry = createClientEntry(
+    {
+      clientId: custom.clientId,
+      displayName: custom.displayName || custom.clientId,
+      vendor: custom.vendor || 'custom',
+      iconSlug: custom.iconSlug || 'mcp',
+      allowedToolCategories: custom.allowedToolCategories || ['system'],
+    },
+    custom
+  );
+  clients.set(custom.clientId, entry);
 }
 
 // --- Logging, audit, and SSE broadcasting ---
 function recordLog(level, component, message) {
+  const cleanMsg = redactSecrets(message);
   const entry = {
     id: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
     level,
     component,
-    message: String(message),
+    message: cleanMsg,
   };
   logEntries.unshift(entry);
   if (logEntries.length > 300) logEntries.length = 300;
   try {
-    fs.appendFileSync(agentLogFile, `${entry.timestamp} [${entry.level}] ${entry.component}: ${entry.message}\n`, 'utf8');
+    fs.appendFileSync(agentLogFile, `${entry.timestamp} [${entry.level}] ${entry.component}: ${entry.message}\n`, { encoding: 'utf8', mode: 0o600 });
   } catch {
-    // Non-fatal if log file cannot be appended
+    // Non-fatal
   }
   if (!config.quiet && (level === 'ERROR' || level === 'WARN')) {
     console.error(`[Hostline:${level}] ${component}: ${entry.message}`);
@@ -445,16 +755,16 @@ function appendAudit(severity, actor, action, target, outcome, requestId) {
     id: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
     severity,
-    actor,
-    action,
-    target,
+    actor: redactSecrets(actor),
+    action: redactSecrets(action),
+    target: redactSecrets(target),
     outcome,
     requestId: requestId || crypto.randomUUID(),
   };
   auditEntries.unshift(entry);
   if (auditEntries.length > 400) auditEntries.length = 400;
   try {
-    fs.appendFileSync(auditFile, `${JSON.stringify(entry)}\n`, 'utf8');
+    fs.appendFileSync(auditFile, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
   } catch {
     // Non-fatal
   }
@@ -481,6 +791,15 @@ function emitEvent(type, payload, meta = {}) {
       res.write(frame);
     } catch {
       sseSubscribers.delete(res);
+    }
+  }
+  if (meta.clientId && mcpSseSubscribers.has(meta.clientId)) {
+    for (const res of mcpSseSubscribers.get(meta.clientId)) {
+      try {
+        res.write(frame);
+      } catch {
+        mcpSseSubscribers.get(meta.clientId).delete(res);
+      }
     }
   }
   return event;
@@ -524,9 +843,7 @@ function applyCorsAndSecurityHeaders(req, res) {
   const origin = req.headers.origin;
   if (!origin) return true;
   const normalized = String(origin).replace(/\/+$/, '');
-  if (!getAllowedOriginsSet().has(normalized)) {
-    return false;
-  }
+  if (!getAllowedOriginsSet().has(normalized)) return false;
   res.setHeader('Access-Control-Allow-Origin', normalized);
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   res.setHeader(
@@ -547,12 +864,7 @@ function sendJson(res, statusCode, payload, requestId) {
 
 function sendOk(res, data, requestId, statusCode = 200) {
   const rid = requestId || crypto.randomUUID();
-  sendJson(
-    res,
-    statusCode,
-    { ok: true, requestId: rid, timestamp: new Date().toISOString(), data },
-    rid
-  );
+  sendJson(res, statusCode, { ok: true, requestId: rid, timestamp: new Date().toISOString(), data }, rid);
 }
 
 function sendError(res, statusCode, code, message, requestId, retryable = false, details) {
@@ -564,7 +876,7 @@ function sendError(res, statusCode, code, message, requestId, retryable = false,
       ok: false,
       requestId: rid,
       timestamp: new Date().toISOString(),
-      error: { code, message, requestId: rid, retryable, ...(details ? { details } : {}) },
+      error: { code, message: redactSecrets(message), requestId: rid, retryable, ...(details ? { details } : {}) },
     },
     rid
   );
@@ -601,7 +913,14 @@ function verifyClientAuth(req) {
       if (entry.record.status === 'revoked') {
         return { ok: false, status: 401, code: 'AUTH_REVOKED', message: `Client "${entry.record.displayName}" token is revoked.` };
       }
+      const expMs = Date.parse(entry.record.tokenExpiresAt);
+      if (Number.isFinite(expMs) && expMs <= Date.now()) {
+        return { ok: false, status: 401, code: 'AUTH_EXPIRED', message: `Client "${entry.record.displayName}" token has expired. Rotate the token to reconnect.` };
+      }
       return { ok: true, client: entry };
+    }
+    if (Array.isArray(entry.previousTokenHashes) && entry.previousTokenHashes.some((h) => timingSafeMatch(token, h))) {
+      return { ok: false, status: 401, code: 'AUTH_REVOKED', message: `Presented token for "${entry.record.displayName}" was rotated and revoked.` };
     }
   }
   return { ok: false, status: 401, code: 'AUTH_REQUIRED', message: 'Invalid MCP client Bearer token.' };
@@ -621,18 +940,52 @@ async function readJsonBody(req) {
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return null;
+  if (!raw) return { empty: true, value: null };
   try {
-    return JSON.parse(raw);
+    return { empty: false, value: JSON.parse(raw) };
   } catch {
     const err = new Error('Malformed JSON request body.');
-    err.code = 'INVALID_REQUEST';
+    err.code = 'PARSE_ERROR';
     err.status = 400;
     throw err;
   }
 }
 
-// --- Filesystem path confinement ---
+// --- Hardened TOCTOU-resistant filesystem confinement ---
+function assertSafeRawPathInput(rawPath) {
+  if (rawPath == null || rawPath === '') return;
+  if (typeof rawPath !== 'string') {
+    const err = new Error('Path must be a string.');
+    err.code = 'INVALID_REQUEST';
+    throw err;
+  }
+  if (rawPath.includes('\0') || /[\r\n]/.test(rawPath)) {
+    const err = new Error('Path contains illegal control characters.');
+    err.code = 'PATH_OUTSIDE_ALLOWLIST';
+    throw err;
+  }
+  // Reject UNC / network / extended-length device paths
+  if (/^(\\\\|\/\/)/.test(rawPath) || /^\\\\[?.]\\/.test(rawPath)) {
+    const err = new Error('UNC, network, and device paths are forbidden.');
+    err.code = 'PATH_OUTSIDE_ALLOWLIST';
+    throw err;
+  }
+  // Reject Windows Alternate Data Streams (e.g. file.txt:secret or C:\dir\file.txt:stream)
+  const withoutDrive = rawPath.replace(/^[A-Za-z]:[\\/]/, '');
+  if (withoutDrive.includes(':')) {
+    const err = new Error('Alternate data streams and embedded colons in paths are forbidden.');
+    err.code = 'PATH_OUTSIDE_ALLOWLIST';
+    throw err;
+  }
+  // Reject explicit traversal segments in raw input
+  const segments = rawPath.split(/[\\/]+/);
+  if (segments.includes('..')) {
+    const err = new Error('Path traversal segments ("..") are forbidden.');
+    err.code = 'PATH_OUTSIDE_ALLOWLIST';
+    throw err;
+  }
+}
+
 function isInsideRoot(targetPath, rootPath) {
   const normalizedTarget = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
   const normalizedRoot = process.platform === 'win32' ? rootPath.toLowerCase() : rootPath;
@@ -641,25 +994,39 @@ function isInsideRoot(targetPath, rootPath) {
   return normalizedTarget.startsWith(prefix);
 }
 
-function resolveExistingOrParentRealpath(candidate) {
-  let cursor = path.resolve(candidate);
-  const missingSegments = [];
-  while (!fs.existsSync(cursor)) {
-    const parent = path.dirname(cursor);
-    if (parent === cursor) break;
-    missingSegments.unshift(path.basename(cursor));
-    cursor = parent;
-  }
-  const baseReal = fs.existsSync(cursor) ? fs.realpathSync(cursor) : cursor;
-  return path.join(baseReal, ...missingSegments);
-}
-
-function resolveAllowedPath(rawPath, allowedRootIds) {
-  if (typeof rawPath === 'string' && rawPath.includes('\0')) {
-    const err = new Error('Path contains invalid null byte.');
+function assertNoSymlinkBelowRoot(resolvedTarget, rootPath) {
+  if (!isInsideRoot(resolvedTarget, rootPath)) {
+    const err = new Error(`Path is outside allowlisted root: ${resolvedTarget}`);
     err.code = 'PATH_OUTSIDE_ALLOWLIST';
     throw err;
   }
+  const rel = path.relative(rootPath, resolvedTarget);
+  if (!rel || rel === '.') return;
+  const parts = rel.split(path.sep).filter(Boolean);
+  let cursor = rootPath;
+  for (const part of parts) {
+    cursor = path.join(cursor, part);
+    let st;
+    try {
+      st = fs.lstatSync(cursor);
+    } catch (e) {
+      if (e && e.code === 'ENOENT') {
+        // Remaining segments do not exist yet; keep checking stops safely at first missing segment.
+        break;
+      }
+      throw e;
+    }
+    if (st.isSymbolicLink()) {
+      const err = new Error(`Symlink or reparse point rejected at path segment: ${cursor}`);
+      err.code = 'SYMLINK_FORBIDDEN';
+      throw err;
+    }
+  }
+}
+
+function resolveAllowedPath(rawPath, allowedRootIds, opts = { rejectSymlinks: true }) {
+  assertSafeRawPathInput(rawPath);
+
   const permitted = canonicalRoots.filter(
     (root) => !allowedRootIds || allowedRootIds.includes(root.id)
   );
@@ -670,23 +1037,313 @@ function resolveAllowedPath(rawPath, allowedRootIds) {
   }
 
   const candidate = !rawPath || !String(rawPath).trim() ? permitted[0].path : path.resolve(String(rawPath));
-  const realCandidate = resolveExistingOrParentRealpath(candidate);
-  const matchedRoot = permitted.find((root) => isInsideRoot(realCandidate, root.path));
-  if (!matchedRoot) {
+  const matchedRootByPrefix = permitted.find((root) => isInsideRoot(candidate, root.path));
+  if (!matchedRootByPrefix) {
     const err = new Error(`Path is outside allowlisted roots: ${candidate}`);
     err.code = 'PATH_OUTSIDE_ALLOWLIST';
     throw err;
   }
+
+  if (opts.rejectSymlinks) {
+    assertNoSymlinkBelowRoot(candidate, matchedRootByPrefix.path);
+  }
+
+  // Canonicalize existing ancestor to defend against parent directory symlink/junction swaps
+  let cursor = candidate;
+  const missingSegments = [];
+  while (true) {
+    let exists = false;
+    try {
+      fs.lstatSync(cursor);
+      exists = true;
+    } catch {
+      exists = false;
+    }
+    if (exists) break;
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    missingSegments.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+
+  const baseReal = fs.existsSync(cursor) ? fs.realpathSync(cursor) : cursor;
+  const realCandidate = path.join(baseReal, ...missingSegments);
+  const matchedRoot = permitted.find((root) => isInsideRoot(realCandidate, root.path));
+  if (!matchedRoot) {
+    const err = new Error(`Resolved canonical path escapes allowlisted roots: ${candidate}`);
+    err.code = 'PATH_OUTSIDE_ALLOWLIST';
+    throw err;
+  }
+
+  if (opts.rejectSymlinks) {
+    assertNoSymlinkBelowRoot(realCandidate, matchedRoot.path);
+  }
+
   return { resolved: realCandidate, root: matchedRoot };
 }
 
+function readRegularFileNoFollow(filePath, allowedRootIds, maxBytes = 256 * 1024) {
+  const { resolved } = resolveAllowedPath(filePath, allowedRootIds, { rejectSymlinks: true });
+  const flags = fs.constants.O_RDONLY | (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+  let fd;
+  try {
+    fd = fs.openSync(resolved, flags);
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      const e = new Error('Refusing to follow symlink during file read.');
+      e.code = 'SYMLINK_FORBIDDEN';
+      throw e;
+    }
+    throw err;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      const err = new Error('Target path is not a regular file.');
+      err.code = 'INVALID_REQUEST';
+      throw err;
+    }
+    if (st.size > maxBytes) {
+      const err = new Error(`File exceeds ${maxBytes} byte read limit.`);
+      err.code = 'INVALID_REQUEST';
+      throw err;
+    }
+    const buf = Buffer.alloc(st.size);
+    const bytesRead = fs.readSync(fd, buf, 0, st.size, 0);
+    return { path: resolved, sizeBytes: bytesRead, content: buf.subarray(0, bytesRead).toString('utf8') };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function writeFileAtomicNoFollow(rawPath, content, allowedRootIds, exclusive = false) {
+  // Revalidate immediately before write to close TOCTOU window after operator approval
+  const { resolved } = resolveAllowedPath(rawPath, allowedRootIds, { rejectSymlinks: true });
+  const dir = path.dirname(resolved);
+  fs.mkdirSync(dir, { recursive: true });
+  // Revalidate directory after mkdirSync
+  const { resolved: verifiedDir } = resolveAllowedPath(dir, allowedRootIds, { rejectSymlinks: true });
+  const finalTarget = path.join(verifiedDir, path.basename(resolved));
+
+  // Verify destination itself is not a symlink
+  try {
+    const st = fs.lstatSync(finalTarget);
+    if (st.isSymbolicLink()) {
+      const err = new Error('Destination path was replaced by a symlink.');
+      err.code = 'SYMLINK_FORBIDDEN';
+      throw err;
+    }
+    if (exclusive) {
+      const err = new Error('Destination file already exists and exclusive creation was requested.');
+      err.code = 'CONFLICT';
+      throw err;
+    }
+    if (!st.isFile()) {
+      const err = new Error('Destination path is not a regular file.');
+      err.code = 'INVALID_REQUEST';
+      throw err;
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+
+  const bytes = Buffer.from(content, 'utf8');
+  const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+
+  if (exclusive) {
+    const fd = fs.openSync(finalTarget, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow, 0o600);
+    try {
+      fs.writeSync(fd, bytes, 0, bytes.length);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return { path: finalTarget, bytesWritten: bytes.length, mode: 'exclusive-create' };
+  }
+
+  const tmpPath = path.join(verifiedDir, `.hl-${crypto.randomBytes(6).toString('hex')}.tmp`);
+  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow, 0o600);
+  try {
+    fs.writeSync(fd, bytes, 0, bytes.length);
+    fs.fsyncSync(fd);
+  } catch (err) {
+    fs.closeSync(fd);
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    throw err;
+  }
+  fs.closeSync(fd);
+
+  // Final check right before rename
+  try {
+    const st = fs.lstatSync(finalTarget);
+    if (st.isSymbolicLink()) {
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+      const err = new Error('Destination became a symlink before atomic replace.');
+      err.code = 'SYMLINK_FORBIDDEN';
+      throw err;
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  fs.renameSync(tmpPath, finalTarget);
+  return { path: finalTarget, bytesWritten: bytes.length, mode: 'atomic-replace' };
+}
+
+// --- Explicit executable allowlist & process-tree execution ---
+function resolveAndAuthorizeExecutable(executableInput) {
+  if (typeof executableInput !== 'string' || !executableInput.trim() || /[\0\r\n]/.test(executableInput)) {
+    const err = new Error('Executable must be a clean non-empty string.');
+    err.code = 'INVALID_REQUEST';
+    throw err;
+  }
+  const base = path.basename(executableInput.trim()).toLowerCase();
+  if (!config.allowScriptHosts && SHELL_AND_SCRIPT_HOSTS.has(base)) {
+    const err = new Error(`Shell/script host "${base}" is blocked by policy.`);
+    err.code = 'COMMAND_POLICY_BLOCKED';
+    throw err;
+  }
+  if (allowedExecutablesResolved.length === 0) {
+    const err = new Error('No executables are configured in the Hostline allowlist. Pass --allow-exec or configure allowedExecutables in agent.json.');
+    err.code = 'EXECUTABLE_NOT_ALLOWLISTED';
+    throw err;
+  }
+  const resolved = resolveExecutableAbsolute(executableInput);
+  if (!resolved) {
+    const err = new Error(`Executable could not be resolved on disk: ${executableInput}`);
+    err.code = 'EXECUTABLE_NOT_ALLOWLISTED';
+    throw err;
+  }
+  const resolvedBase = path.basename(resolved).toLowerCase();
+  if (!config.allowScriptHosts && SHELL_AND_SCRIPT_HOSTS.has(resolvedBase)) {
+    const err = new Error(`Resolved target "${resolvedBase}" is a blocked shell/script host.`);
+    err.code = 'COMMAND_POLICY_BLOCKED';
+    throw err;
+  }
+  const cmp = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const authorized = allowedExecutablesResolved.some((allowed) => cmp(allowed) === cmp(resolved));
+  if (!authorized) {
+    const err = new Error(`Executable "${resolved}" is not in the explicit Hostline allowlist.`);
+    err.code = 'EXECUTABLE_NOT_ALLOWLISTED';
+    throw err;
+  }
+  return resolved;
+}
+
+function killProcessTree(child) {
+  if (!child || child.exitCode !== null || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        shell: false,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } catch {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+    }
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+  } catch {
+    try { child.kill('SIGTERM'); } catch { /* ignore */ }
+  }
+  setTimeout(() => {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* ignore */ }
+  }, 400).unref?.();
+}
+
+function runExecutableSafely(resolvedExecutable, args, cwd, timeoutMs, maxOutputBytes, abortSignal, onSpawn) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(resolvedExecutable, args, {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    onSpawn?.(() => killProcessTree(child));
+
+    let stdoutBuf = Buffer.alloc(0);
+    let stderrBuf = Buffer.alloc(0);
+    let totalBytes = 0;
+    let truncated = false;
+    let settled = false;
+
+    const finishErr = (code, message) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      abortSignal?.removeEventListener('abort', onAbort);
+      killProcessTree(child);
+      const err = new Error(message);
+      err.code = code;
+      reject(err);
+    };
+
+    const timer = setTimeout(() => finishErr('TIMEOUT', `Command timed out after ${timeoutMs}ms.`), timeoutMs);
+    const onAbort = () => finishErr('CANCELLED', 'Execution cancelled by operator.');
+
+    if (abortSignal) {
+      if (abortSignal.aborted) {
+        onAbort();
+        return;
+      }
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    const appendChunk = (target, chunk) => {
+      const remaining = maxOutputBytes - totalBytes;
+      if (remaining <= 0) {
+        truncated = true;
+        return target;
+      }
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      if (chunk.length > remaining) truncated = true;
+      totalBytes += slice.length;
+      return Buffer.concat([target, slice]);
+    };
+
+    child.stdout.on('data', (chunk) => {
+      stdoutBuf = appendChunk(stdoutBuf, chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderrBuf = appendChunk(stderrBuf, chunk);
+    });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      abortSignal?.removeEventListener('abort', onAbort);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      abortSignal?.removeEventListener('abort', onAbort);
+      resolve({
+        exitCode: code ?? 0,
+        stdout: stdoutBuf.toString('utf8'),
+        stderr: stderrBuf.toString('utf8'),
+        truncated,
+      });
+    });
+  });
+}
+
+// --- Server identity & MCP resources ---
 function buildServerIdentity() {
   const endpoint = `http://${config.host}:${boundPort}/mcp`;
   return {
     name: 'hostline-windows-agent',
     title: 'Hostline Local MCP Agent',
     description:
-      'Local-first Windows/cross-platform MCP agent with allowlisted filesystem access, explicit operator approvals, and live audit synchronization.',
+      'Local-first Windows/cross-platform MCP agent with TOCTOU-resistant path confinement, explicit executable allowlisting, approval gates, and live audit sync.',
     version: AGENT_VERSION,
     protocolVersion: PROTOCOL_VERSION,
     websiteUrl: WEBSITE_URL,
@@ -711,28 +1368,28 @@ function buildServerIdentity() {
         supportsCustomIcons: false,
         supportsMcpResources: true,
         supportsInteractiveApps: false,
-        note: 'ChatGPT applies its own connector UI chrome and does not let local loopback agents override app icons or render arbitrary host UI.',
+        note: 'ChatGPT applies its own connector UI chrome and does not let local loopback agents override app icons or render custom host UI.',
       },
       {
         client: 'Claude Desktop',
         supportsCustomIcons: false,
         supportsMcpResources: true,
         supportsInteractiveApps: true,
-        note: 'Claude Desktop reads MCP resources and prompts. Local HTTP requires a stdio bridge or supported MCP transport configuration.',
+        note: 'Claude Desktop consumes MCP resources/prompts. Custom sidebar icons remain controlled by Claude Desktop.',
       },
       {
         client: 'Antigravity CLI',
         supportsCustomIcons: false,
         supportsMcpResources: true,
         supportsInteractiveApps: false,
-        note: 'Terminal-based CLI surfaces server metadata, tool descriptions, and markdown setup walkthroughs as plain text.',
+        note: 'Terminal client renders server metadata and walkthrough markdown as plain text.',
       },
       {
         client: 'Codex CLI',
         supportsCustomIcons: false,
         supportsMcpResources: false,
         supportsInteractiveApps: false,
-        note: 'Codex CLI primarily consumes MCP tools and structured results inside terminal sessions.',
+        note: 'Codex CLI focuses on MCP tool execution and structured text responses.',
       },
     ],
   };
@@ -748,18 +1405,19 @@ function renderWalkthroughMarkdown(clientName = 'your MCP client') {
     `Protocol version: \`${PROTOCOL_VERSION}\``,
     '',
     '## 1. Verify loopback reachability',
-    `- Confirm Hostline is listening on \`${config.host}:${boundPort}\`.`,
-    '- Confirm the local dashboard shows **Connected** with live SSE updates.',
+    `- Confirm Hostline listens on \`${config.host}:${boundPort}\`.`,
+    '- Keep credentials out of shell history, logs, and browser storage.',
     '',
     '## 2. Check assigned permissions',
     `- Allowlisted roots: ${canonicalRoots.map((r) => `\`${r.path}\``).join(', ')}`,
-    '- Write, delete, and command execution tools always require explicit operator approval in the dashboard.',
+    `- Allowlisted executables: ${allowedExecutablesResolved.length ? allowedExecutablesResolved.map((e) => `\`${e}\``).join(', ') : 'none configured (strict default)'}`,
+    '- Writes, renames, deletes, and command executions always require explicit operator approval and revalidate targets immediately before execution.',
     '',
     '## 3. Run a safe read check',
-    '- Call `sys.snapshot` or `fs.list_directory` first to validate auth and allowlist scoping.',
+    '- Call `sys.snapshot` or `fs.list_directory` first.',
     '',
     '## 4. Platform limitations',
-    '- Third-party AI clients control their own UI, sidebar icons, and rendering rules. Hostline provides metadata, icons, and walkthrough resources but cannot alter another platform interface directly.',
+    '- Third-party AI clients control their own UI, icons, and rendering rules. Hostline cannot modify external platform interfaces.',
     '',
     `Documentation: ${WEBSITE_URL}docs/integrations`,
   ].join('\n');
@@ -767,11 +1425,9 @@ function renderWalkthroughMarkdown(clientName = 'your MCP client') {
 
 function renderSetupAppHtml() {
   const identity = buildServerIdentity();
-  const esc = (s) =>
-    String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   return `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Hostline Setup</title>
+<html lang="en"><head><meta charset="utf-8"><title>Hostline Setup</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #fafafa; color: #111; }
   .card { max-width: 520px; border: 1px solid #e4e4e7; border-radius: 8px; background: #fff; padding: 16px; }
@@ -779,45 +1435,28 @@ function renderSetupAppHtml() {
   p { font-size: 13px; color: #52525b; margin: 0 0 12px; line-height: 1.45; }
   code { font-family: ui-monospace, monospace; font-size: 12px; background: #f4f4f5; padding: 2px 5px; border-radius: 4px; }
   ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: #27272a; line-height: 1.6; }
-</style>
-</head>
-<body>
-  <div class="card">
-    <h1>${esc(identity.title)}</h1>
-    <p>${esc(identity.description)}</p>
-    <p>Endpoint: <code>${esc(identity.mcpEndpoint)}</code> · Version <code>${esc(identity.version)}</code></p>
-    <ul>
-      <li>Loopback-only transport with Bearer authentication</li>
-      <li>Writes, deletes, and process execution require explicit approval</li>
-      <li>Allowlisted roots: ${canonicalRoots.map((r) => `<code>${esc(r.path)}</code>`).join(', ')}</li>
-      <li>Note: Hostline cannot modify external AI client UI chrome</li>
-    </ul>
-  </div>
-</body>
-</html>`;
+</style></head>
+<body><div class="card">
+  <h1>${esc(identity.title)}</h1>
+  <p>${esc(identity.description)}</p>
+  <p>Endpoint: <code>${esc(identity.mcpEndpoint)}</code> · Version <code>${esc(identity.version)}</code></p>
+  <ul>
+    <li>Loopback-only transport with Bearer auth and persistent revocation</li>
+    <li>TOCTOU-safe filesystem access with atomic replacement</li>
+    <li>Explicit executable allowlist (${allowedExecutablesResolved.length} configured)</li>
+  </ul>
+</div></body></html>`;
 }
 
 function readMcpResourceByUri(uri) {
   if (uri === 'hostline://identity') {
-    return {
-      uri,
-      mimeType: 'application/json',
-      text: JSON.stringify(buildServerIdentity(), null, 2),
-    };
+    return { uri, mimeType: 'application/json', text: JSON.stringify(buildServerIdentity(), null, 2) };
   }
   if (uri === 'hostline://setup/walkthrough') {
-    return {
-      uri,
-      mimeType: 'text/markdown',
-      text: renderWalkthroughMarkdown(),
-    };
+    return { uri, mimeType: 'text/markdown', text: renderWalkthroughMarkdown() };
   }
   if (uri === 'hostline://apps/setup-card') {
-    return {
-      uri,
-      mimeType: 'text/html;profile=mcp-app',
-      text: renderSetupAppHtml(),
-    };
+    return { uri, mimeType: 'text/html;profile=mcp-app', text: renderSetupAppHtml() };
   }
   if (uri === 'hostline://policy/summary') {
     return {
@@ -829,10 +1468,15 @@ function readMcpResourceByUri(uri) {
           port: boundPort,
           requireOriginMatch: policy.requireOriginMatch,
           requireCsrfHeader: policy.requireCsrfHeader,
+          dpapiVaultSealed: policy.dpapiVaultSealed,
           confirmOnWrite: policy.confirmOnWrite,
           confirmOnDelete: policy.confirmOnDelete,
           confirmOnExec: policy.confirmOnExec,
           allowedRoots: canonicalRoots.map((r) => ({ id: r.id, label: r.label, path: r.path })),
+          allowedExecutables: allowedExecutablesResolved,
+          allowScriptHosts: config.allowScriptHosts,
+          maxOutputBytes: config.maxOutputBytes,
+          commandTimeoutMs: config.commandTimeoutMs,
         },
         null,
         2
@@ -843,7 +1487,7 @@ function readMcpResourceByUri(uri) {
 }
 
 // --- Approval Queue ---
-function requestOperatorApproval({ requestId, client, tool, targetSummary, reason }) {
+function requestOperatorApproval({ requestId, client, tool, targetSummary, reason, details }) {
   const approvalId = `appr-${crypto.randomUUID().slice(0, 12)}`;
   const now = Date.now();
   const reqRecord = {
@@ -856,13 +1500,12 @@ function requestOperatorApproval({ requestId, client, tool, targetSummary, reaso
     riskLevel: tool.riskLevel,
     targetSummary,
     reason,
+    ...(details ? { details } : {}),
     requestedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + config.approvalTimeoutMs).toISOString(),
     status: 'pending',
   };
   approvals.set(approvalId, reqRecord);
-
-  const abortController = new AbortController();
 
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
@@ -878,7 +1521,6 @@ function requestOperatorApproval({ requestId, client, tool, targetSummary, reaso
     timer.unref?.();
 
     pendingApprovals.set(approvalId, {
-      abortController,
       timer,
       settle(result) {
         clearTimeout(timer);
@@ -888,107 +1530,20 @@ function requestOperatorApproval({ requestId, client, tool, targetSummary, reaso
     });
 
     emitEvent('approval.requested', reqRecord, { clientId: client.clientId });
-    recordLog('INFO', 'approvals', `Approval ${approvalId} requested by ${client.displayName} for ${tool.name} (${targetSummary})`);
-  });
-}
-
-// --- Tool execution ---
-function checkCommandSafety(executable, args) {
-  const combined = `${executable} ${(args || []).join(' ')}`.toLowerCase();
-  for (const pattern of policy.blockedCommandPatterns) {
-    if (combined.includes(pattern.toLowerCase())) {
-      return `Command matched blocked safety pattern: "${pattern}".`;
-    }
-  }
-  const base = path.basename(String(executable)).toLowerCase();
-  const blockedExecutables = new Set(['cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'bash', 'sh', 'zsh', 'wmic', 'diskpart', 'reg', 'bcdedit']);
-  if (blockedExecutables.has(base)) {
-    return `Direct shell interpreter "${base}" is blocked by default policy; pass a specific executable and argument array.`;
-  }
-  return null;
-}
-
-function runExecutableSafely(executable, args, cwd, timeoutMs, abortSignal) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, {
-      cwd,
-      shell: false,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    const maxBytes = 64 * 1024;
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.kill('SIGTERM');
-      const err = new Error(`Command timed out after ${timeoutMs}ms.`);
-      err.code = 'TIMEOUT';
-      reject(err);
-    }, timeoutMs);
-
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      child.kill('SIGTERM');
-      const err = new Error('Execution cancelled by operator.');
-      err.code = 'CANCELLED';
-      reject(err);
-    };
-
-    if (abortSignal) {
-      if (abortSignal.aborted) {
-        clearTimeout(timer);
-        const err = new Error('Execution cancelled by operator.');
-        err.code = 'CANCELLED';
-        reject(err);
-        return;
-      }
-      abortSignal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    child.stdout.on('data', (chunk) => {
-      if (stdout.length < maxBytes) stdout += chunk.toString('utf8').slice(0, maxBytes - stdout.length);
-    });
-    child.stderr.on('data', (chunk) => {
-      if (stderr.length < maxBytes) stderr += chunk.toString('utf8').slice(0, maxBytes - stderr.length);
-    });
-    child.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      abortSignal?.removeEventListener('abort', onAbort);
-      reject(err);
-    });
-    child.on('close', (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      abortSignal?.removeEventListener('abort', onAbort);
-      resolve({ exitCode: code ?? 0, stdout, stderr });
-    });
+    recordLog('INFO', 'approvals', `Approval ${approvalId} requested by ${client.displayName} for ${tool.name}`);
   });
 }
 
 function summarizeArgs(name, args) {
   if (!args || typeof args !== 'object') return '{}';
-  if (name === 'fs.write_file') {
-    const len = typeof args.content === 'string' ? args.content.length : 0;
-    return `${args.path || ''} (${len} chars)`;
-  }
-  if (name === 'fs.read_file' || name === 'fs.delete_entry' || name === 'fs.list_directory') {
-    return String(args.path || canonicalRoots[0].path);
-  }
-  if (name === 'term.exec') {
-    return `${args.executable || ''} ${Array.isArray(args.args) ? args.args.join(' ') : ''}`.trim();
-  }
+  if (name === 'fs.write_file') return `${args.path || ''} (${typeof args.content === 'string' ? args.content.length : 0} chars)`;
+  if (name === 'fs.rename_entry') return `${args.sourcePath || ''} -> ${args.destinationPath || ''}`;
+  if (name === 'fs.read_file' || name === 'fs.delete_entry' || name === 'fs.list_directory') return String(args.path || canonicalRoots[0].path);
+  if (name === 'term.exec') return `${args.executable || ''} ${Array.isArray(args.args) ? args.args.join(' ') : ''}`.trim();
   return JSON.stringify(args).slice(0, 120);
 }
 
+// --- Tool execution ---
 async function executeToolCall(clientEntry, toolName, rawArgs) {
   const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
   const client = clientEntry.record;
@@ -997,38 +1552,19 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
   const started = Date.now();
 
   if (!tool) {
-    return {
-      isError: true,
-      payload: { code: 'NOT_FOUND', message: `Unknown or disabled MCP tool: ${toolName}`, requestId },
-    };
+    return { isError: true, payload: { code: 'NOT_FOUND', message: `Unknown or disabled MCP tool: ${toolName}`, requestId } };
   }
-
   if (client.status === 'paused' || client.status === 'revoked' || client.status === 'disconnected') {
     appendAudit('warning', client.displayName, `tool.blocked:${tool.name}`, client.status, 'blocked', requestId);
-    return {
-      isError: true,
-      payload: {
-        code: 'PERMISSION_DENIED',
-        message: `Client "${client.displayName}" is currently ${client.status}.`,
-        requestId,
-      },
-    };
+    return { isError: true, payload: { code: 'PERMISSION_DENIED', message: `Client "${client.displayName}" is currently ${client.status}.`, requestId } };
   }
-
   if (!client.allowedToolCategories.includes(tool.category)) {
-    client.errorCount += 1;
+    clientEntry.errorCount += 1;
     client.totalCalls += 1;
-    client.errorRatePercent = Number(((client.errorCount / client.totalCalls) * 100).toFixed(1));
+    client.errorRatePercent = Number(((clientEntry.errorCount / client.totalCalls) * 100).toFixed(1));
     appendAudit('warning', client.displayName, `scope.denied:${tool.name}`, tool.category, 'blocked', requestId);
     emitEvent('error.raised', { requestId, code: 'PERMISSION_DENIED', toolName: tool.name }, { clientId: client.clientId });
-    return {
-      isError: true,
-      payload: {
-        code: 'PERMISSION_DENIED',
-        message: `Client "${client.displayName}" does not have permission for "${tool.category}" tools.`,
-        requestId,
-      },
-    };
+    return { isError: true, payload: { code: 'PERMISSION_DENIED', message: `Client "${client.displayName}" does not have permission for "${tool.category}" tools.`, requestId } };
   }
 
   const callRecord = {
@@ -1044,9 +1580,9 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
     durationMs: 0,
   };
   const execAbort = new AbortController();
-  activeExecutions.set(requestId, { abortController: execAbort, record: callRecord });
+  const activeEntry = { abortController: execAbort, record: callRecord, killTree: null };
+  activeExecutions.set(requestId, activeEntry);
 
-  client.status = 'connected';
   client.lastHeartbeatAt = new Date().toISOString();
   client.queueDepth += 1;
   client.totalCalls += 1;
@@ -1075,7 +1611,7 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
         .filter((r) => client.allowedRootIds.includes(r.id))
         .map((r) => ({ id: r.id, label: r.label, path: r.path }));
     } else if (tool.name === 'fs.list_directory') {
-      const { resolved } = resolveAllowedPath(args.path, client.allowedRootIds);
+      const { resolved } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
       const dirents = fs.readdirSync(resolved, { withFileTypes: true });
       const entries = dirents
         .filter((d) => args.includeHidden || !d.name.startsWith('.'))
@@ -1088,7 +1624,7 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
             sizeBytes = st.isFile() ? st.size : null;
             modifiedAt = st.mtime.toISOString();
           } catch {
-            // Leave null
+            // leave null
           }
           return {
             name: d.name,
@@ -1100,34 +1636,23 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
         });
       resultData = { path: resolved, entries };
     } else if (tool.name === 'fs.read_file') {
-      const { resolved } = resolveAllowedPath(args.path, client.allowedRootIds);
-      const stat = fs.statSync(resolved);
-      if (!stat.isFile()) {
-        const err = new Error('Target path is not a regular file.');
-        err.code = 'INVALID_REQUEST';
-        throw err;
-      }
-      if (stat.size > 256 * 1024) {
-        const err = new Error('File exceeds 256 KB read limit.');
-        err.code = 'INVALID_REQUEST';
-        throw err;
-      }
-      resultData = { path: resolved, sizeBytes: stat.size, content: fs.readFileSync(resolved, 'utf8') };
+      resultData = readRegularFileNoFollow(args.path, client.allowedRootIds, 256 * 1024);
     } else if (tool.name === 'fs.write_file') {
       if (typeof args.path !== 'string' || typeof args.content !== 'string') {
         const err = new Error('fs.write_file requires string "path" and "content".');
         err.code = 'INVALID_REQUEST';
         throw err;
       }
-      const { resolved } = resolveAllowedPath(args.path, client.allowedRootIds);
+      const { resolved: initialResolved } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
       if (policy.confirmOnWrite) {
         callRecord.status = 'awaiting_approval';
         const approvalResult = await requestOperatorApproval({
           requestId,
           client,
           tool,
-          targetSummary: `${resolved} (${args.content.length} chars)`,
-          reason: `${client.displayName} requested permission to write a file inside an allowlisted directory.`,
+          targetSummary: `${initialResolved} (${Buffer.byteLength(args.content, 'utf8')} bytes)`,
+          reason: `${client.displayName} requested permission to ${args.exclusive ? 'exclusively create' : 'atomically write'} a file.`,
+          details: { path: initialResolved, bytesLength: Buffer.byteLength(args.content, 'utf8') },
         });
         callRecord.approvalId = approvalResult.approval.approvalId;
         if (!approvalResult.approved) {
@@ -1138,41 +1663,85 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
           emitEvent('mcp.tool_call.completed', callRecord, { clientId: client.clientId, sessionId: client.sessionId });
           return {
             isError: true,
-            payload: {
-              code: approvalResult.code,
-              decision: approvalResult.approval.status,
-              approvalId: approvalResult.approval.approvalId,
-              note: approvalResult.approval.decisionNote || 'Operation denied by operator.',
-              requestId,
-            },
+            payload: { code: approvalResult.code, decision: approvalResult.approval.status, approvalId: approvalResult.approval.approvalId, note: approvalResult.approval.decisionNote || 'Operation denied by operator.', requestId },
           };
         }
-        approvalMeta = {
-          approvalId: approvalResult.approval.approvalId,
-          decision: 'approved',
-          decidedAt: approvalResult.approval.decidedAt,
-        };
+        approvalMeta = { approvalId: approvalResult.approval.approvalId, decision: 'approved', decidedAt: approvalResult.approval.decidedAt };
       }
       callRecord.status = 'running';
-      fs.mkdirSync(path.dirname(resolved), { recursive: true });
-      fs.writeFileSync(resolved, args.content, 'utf8');
-      resultData = { path: resolved, bytesWritten: Buffer.byteLength(args.content, 'utf8'), approval: approvalMeta };
+      // Revalidate raw path immediately before write to close TOCTOU window!
+      const writeResult = writeFileAtomicNoFollow(args.path, args.content, client.allowedRootIds, Boolean(args.exclusive));
+      resultData = { ...writeResult, approval: approvalMeta };
+    } else if (tool.name === 'fs.rename_entry') {
+      if (typeof args.sourcePath !== 'string' || typeof args.destinationPath !== 'string') {
+        const err = new Error('fs.rename_entry requires string "sourcePath" and "destinationPath".');
+        err.code = 'INVALID_REQUEST';
+        throw err;
+      }
+      const { resolved: initialSrc } = resolveAllowedPath(args.sourcePath, client.allowedRootIds, { rejectSymlinks: true });
+      const { resolved: initialDst } = resolveAllowedPath(args.destinationPath, client.allowedRootIds, { rejectSymlinks: true });
+      if (policy.confirmOnWrite) {
+        callRecord.status = 'awaiting_approval';
+        const approvalResult = await requestOperatorApproval({
+          requestId,
+          client,
+          tool,
+          targetSummary: `${initialSrc} -> ${initialDst}`,
+          reason: `${client.displayName} requested permission to rename/move a file inside allowlisted roots.`,
+          details: { path: initialSrc, destinationPath: initialDst },
+        });
+        callRecord.approvalId = approvalResult.approval.approvalId;
+        if (!approvalResult.approved) {
+          callRecord.status = approvalResult.code === 'CANCELLED' ? 'cancelled' : 'denied';
+          callRecord.errorMessage = approvalResult.approval.decisionNote || approvalResult.code;
+          callRecord.durationMs = Date.now() - started;
+          recordToolCall(callRecord);
+          emitEvent('mcp.tool_call.completed', callRecord, { clientId: client.clientId, sessionId: client.sessionId });
+          return {
+            isError: true,
+            payload: { code: approvalResult.code, decision: approvalResult.approval.status, approvalId: approvalResult.approval.approvalId, note: approvalResult.approval.decisionNote || 'Rename denied by operator.', requestId },
+          };
+        }
+        approvalMeta = { approvalId: approvalResult.approval.approvalId, decision: 'approved', decidedAt: approvalResult.approval.decidedAt };
+      }
+      callRecord.status = 'running';
+      // Revalidate both source and destination immediately before rename!
+      const { resolved: finalSrc } = resolveAllowedPath(args.sourcePath, client.allowedRootIds, { rejectSymlinks: true });
+      const { resolved: finalDst } = resolveAllowedPath(args.destinationPath, client.allowedRootIds, { rejectSymlinks: true });
+      const srcStat = fs.lstatSync(finalSrc);
+      if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
+        const err = new Error('Source must be a regular non-symlink file.');
+        err.code = srcStat.isSymbolicLink() ? 'SYMLINK_FORBIDDEN' : 'INVALID_REQUEST';
+        throw err;
+      }
+      try {
+        const dstStat = fs.lstatSync(finalDst);
+        if (dstStat.isSymbolicLink()) {
+          const err = new Error('Destination cannot be a symlink.');
+          err.code = 'SYMLINK_FORBIDDEN';
+          throw err;
+        }
+      } catch (e) {
+        if (e?.code !== 'ENOENT') throw e;
+      }
+      fs.renameSync(finalSrc, finalDst);
+      resultData = { sourcePath: finalSrc, destinationPath: finalDst, approval: approvalMeta };
     } else if (tool.name === 'fs.delete_entry') {
       if (typeof args.path !== 'string') {
         const err = new Error('fs.delete_entry requires string "path".');
         err.code = 'INVALID_REQUEST';
         throw err;
       }
-      const { resolved } = resolveAllowedPath(args.path, client.allowedRootIds);
-      if (!fs.existsSync(resolved)) {
+      const { resolved: initialResolved } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
+      if (!fs.existsSync(initialResolved)) {
         const err = new Error('Target file does not exist.');
         err.code = 'NOT_FOUND';
         throw err;
       }
-      const stat = fs.lstatSync(resolved);
-      if (!stat.isFile() && !stat.isSymbolicLink()) {
-        const err = new Error('Only single files can be deleted through fs.delete_entry.');
-        err.code = 'INVALID_REQUEST';
+      const initialStat = fs.lstatSync(initialResolved);
+      if (initialStat.isSymbolicLink() || !initialStat.isFile()) {
+        const err = new Error('Only single regular non-symlink files can be deleted.');
+        err.code = initialStat.isSymbolicLink() ? 'SYMLINK_FORBIDDEN' : 'INVALID_REQUEST';
         throw err;
       }
       if (policy.confirmOnDelete) {
@@ -1181,8 +1750,9 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
           requestId,
           client,
           tool,
-          targetSummary: resolved,
-          reason: `${client.displayName} requested permission to permanently delete a file.`,
+          targetSummary: initialResolved,
+          reason: `${client.displayName} requested permission to permanently delete a regular file.`,
+          details: { path: initialResolved },
         });
         callRecord.approvalId = approvalResult.approval.approvalId;
         if (!approvalResult.approved) {
@@ -1193,47 +1763,47 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
           emitEvent('mcp.tool_call.completed', callRecord, { clientId: client.clientId, sessionId: client.sessionId });
           return {
             isError: true,
-            payload: {
-              code: approvalResult.code,
-              decision: approvalResult.approval.status,
-              approvalId: approvalResult.approval.approvalId,
-              note: approvalResult.approval.decisionNote || 'Delete denied by operator.',
-              requestId,
-            },
+            payload: { code: approvalResult.code, decision: approvalResult.approval.status, approvalId: approvalResult.approval.approvalId, note: approvalResult.approval.decisionNote || 'Delete denied by operator.', requestId },
           };
         }
-        approvalMeta = {
-          approvalId: approvalResult.approval.approvalId,
-          decision: 'approved',
-          decidedAt: approvalResult.approval.decidedAt,
-        };
+        approvalMeta = { approvalId: approvalResult.approval.approvalId, decision: 'approved', decidedAt: approvalResult.approval.decidedAt };
       }
       callRecord.status = 'running';
-      fs.unlinkSync(resolved);
-      resultData = { deleted: resolved, approval: approvalMeta };
+      // Revalidate immediately before unlink!
+      const { resolved: finalTarget } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
+      const finalStat = fs.lstatSync(finalTarget);
+      if (finalStat.isSymbolicLink() || !finalStat.isFile()) {
+        const err = new Error('Target changed during approval; refusing to delete symlink or non-file.');
+        err.code = finalStat.isSymbolicLink() ? 'SYMLINK_FORBIDDEN' : 'INVALID_REQUEST';
+        throw err;
+      }
+      fs.unlinkSync(finalTarget);
+      resultData = { deleted: finalTarget, approval: approvalMeta };
     } else if (tool.name === 'term.exec') {
       const executable = typeof args.executable === 'string' ? args.executable.trim() : '';
       const execArgs = Array.isArray(args.args) ? args.args.map(String) : [];
-      if (!executable) {
-        const err = new Error('term.exec requires non-empty string "executable".');
+      if (execArgs.some((a) => /[\0]/.test(a))) {
+        const err = new Error('Arguments cannot contain null bytes.');
         err.code = 'INVALID_REQUEST';
         throw err;
       }
-      const blockedReason = checkCommandSafety(executable, execArgs);
-      if (blockedReason) {
-        const err = new Error(blockedReason);
-        err.code = 'COMMAND_POLICY_BLOCKED';
-        throw err;
-      }
-      const { resolved: cwd } = resolveAllowedPath(args.cwd, client.allowedRootIds);
+      const resolvedExecutable = resolveAndAuthorizeExecutable(executable);
+      const { resolved: initialCwd } = resolveAllowedPath(args.cwd, client.allowedRootIds, { rejectSymlinks: true });
+
       if (policy.confirmOnExec) {
         callRecord.status = 'awaiting_approval';
         const approvalResult = await requestOperatorApproval({
           requestId,
           client,
           tool,
-          targetSummary: `${executable} ${execArgs.join(' ')} (cwd: ${cwd})`.trim(),
-          reason: `${client.displayName} requested permission to execute a local command without shell interpolation.`,
+          targetSummary: `${resolvedExecutable} ${execArgs.join(' ')} (cwd: ${initialCwd})`.trim(),
+          reason: `${client.displayName} requested permission to execute an allowlisted binary without shell interpolation.`,
+          details: {
+            executable,
+            resolvedExecutable,
+            args: execArgs,
+            cwd: initialCwd,
+          },
         });
         callRecord.approvalId = approvalResult.approval.approvalId;
         if (!approvalResult.approved) {
@@ -1244,31 +1814,27 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
           emitEvent('mcp.tool_call.completed', callRecord, { clientId: client.clientId, sessionId: client.sessionId });
           return {
             isError: true,
-            payload: {
-              code: approvalResult.code,
-              decision: approvalResult.approval.status,
-              approvalId: approvalResult.approval.approvalId,
-              note: approvalResult.approval.decisionNote || 'Command execution denied by operator.',
-              requestId,
-            },
+            payload: { code: approvalResult.code, decision: approvalResult.approval.status, approvalId: approvalResult.approval.approvalId, note: approvalResult.approval.decisionNote || 'Command execution denied by operator.', requestId },
           };
         }
-        approvalMeta = {
-          approvalId: approvalResult.approval.approvalId,
-          decision: 'approved',
-          decidedAt: approvalResult.approval.decidedAt,
-        };
+        approvalMeta = { approvalId: approvalResult.approval.approvalId, decision: 'approved', decidedAt: approvalResult.approval.decidedAt };
       }
+
       callRecord.status = 'running';
+      // Revalidate executable & cwd immediately before spawn!
+      const finalExec = resolveAndAuthorizeExecutable(resolvedExecutable);
+      const { resolved: finalCwd } = resolveAllowedPath(args.cwd, client.allowedRootIds, { rejectSymlinks: true });
       const output = await runExecutableSafely(
-        executable,
+        finalExec,
         execArgs,
-        cwd,
-        policy.defaultCommandTimeoutMs,
-        execAbort.signal
+        finalCwd,
+        config.commandTimeoutMs,
+        config.maxOutputBytes,
+        execAbort.signal,
+        (killer) => { activeEntry.killTree = killer; }
       );
       callRecord.exitCode = output.exitCode;
-      resultData = { ...output, cwd, approval: approvalMeta };
+      resultData = { ...output, executable: finalExec, args: execArgs, cwd: finalCwd, approval: approvalMeta };
     }
 
     callRecord.status = 'completed';
@@ -1287,14 +1853,21 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
   } catch (err) {
     const code = err?.code || 'INTERNAL_ERROR';
     const message = err?.message || 'Tool execution failed.';
-    client.errorCount += 1;
-    client.errorRatePercent = Number(((client.errorCount / client.totalCalls) * 100).toFixed(1));
-    callRecord.status = code === 'CANCELLED' ? 'cancelled' : code === 'PATH_OUTSIDE_ALLOWLIST' || code === 'COMMAND_POLICY_BLOCKED' || code === 'PERMISSION_DENIED' ? 'denied' : 'error';
-    callRecord.errorMessage = message;
+    clientEntry.errorCount += 1;
+    client.errorRatePercent = Number(((clientEntry.errorCount / client.totalCalls) * 100).toFixed(1));
+    callRecord.status =
+      code === 'CANCELLED'
+        ? 'cancelled'
+        : code === 'PATH_OUTSIDE_ALLOWLIST' || code === 'SYMLINK_FORBIDDEN' || code === 'COMMAND_POLICY_BLOCKED' || code === 'EXECUTABLE_NOT_ALLOWLISTED' || code === 'PERMISSION_DENIED'
+          ? 'denied'
+          : 'error';
+    callRecord.errorMessage = redactSecrets(message);
     callRecord.durationMs = Date.now() - started;
     recordToolCall(callRecord);
     appendAudit(
-      code === 'PATH_OUTSIDE_ALLOWLIST' || code === 'COMMAND_POLICY_BLOCKED' ? 'critical' : 'warning',
+      code === 'PATH_OUTSIDE_ALLOWLIST' || code === 'SYMLINK_FORBIDDEN' || code === 'COMMAND_POLICY_BLOCKED' || code === 'EXECUTABLE_NOT_ALLOWLISTED'
+        ? 'critical'
+        : 'warning',
       client.displayName,
       `tool.failed:${tool.name}`,
       callRecord.argumentsSummary,
@@ -1302,26 +1875,28 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
       requestId
     );
     emitEvent('mcp.tool_call.completed', callRecord, { clientId: client.clientId, sessionId: client.sessionId });
-    return { isError: true, payload: { code, message, requestId } };
+    return { isError: true, payload: { code, message: redactSecrets(message), requestId } };
   } finally {
     client.queueDepth = Math.max(0, client.queueDepth - 1);
     activeExecutions.delete(requestId);
+    persistState();
   }
 }
 
-// --- Open known config location helper (never arbitrary paths) ---
+// --- Open known config locations (never arbitrary paths) ---
 function resolveKnownConfigLocation(targetId) {
   const home = os.homedir();
-  const appData = process.platform === 'win32'
-    ? process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
-    : process.platform === 'darwin'
-      ? path.join(home, 'Library', 'Application Support')
-      : path.join(home, '.config');
+  const appData =
+    process.platform === 'win32'
+      ? process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
+      : process.platform === 'darwin'
+        ? path.join(home, 'Library', 'Application Support')
+        : path.join(home, '.config');
 
   const map = {
     'hostline-data': config.dataDir,
     'hostline-logs': logsDir,
-    'hostline-config': path.join(config.dataDir, 'agent.json'),
+    'hostline-config': agentJsonFile,
     'claude-desktop-config': path.join(appData, 'Claude', 'claude_desktop_config.json'),
     'codex-config': path.join(home, '.codex', 'config.toml'),
     'antigravity-config': path.join(home, '.antigravity', 'mcp.json'),
@@ -1330,43 +1905,218 @@ function resolveKnownConfigLocation(targetId) {
   return map[targetId] || null;
 }
 
-// --- HTTP Handler ---
+// --- Real authenticated MCP loopback verification (never simulated!) ---
+async function performRealMcpSelfTest(clientId, clientEntry) {
+  const started = Date.now();
+  const baseUrl = `http://${config.host}:${boundPort}`;
+  const mcpUrl = `${baseUrl}/mcp`;
+  let agentHealthy = false;
+
+  try {
+    const hRes = await fetch(`${baseUrl}/api/v1/health`);
+    const hBody = await hRes.json();
+    agentHealthy = hRes.ok && hBody?.data?.status === 'healthy';
+  } catch {
+    agentHealthy = false;
+  }
+
+  const token = selfTestTokens.get(clientId);
+  if (!token) {
+    return {
+      clientId,
+      checkedAt: new Date().toISOString(),
+      agentHealthy,
+      reachable: agentHealthy,
+      authValid: false,
+      handshakeOk: false,
+      externalClientVerified: Boolean(clientEntry.record.externalClientVerified),
+      lastExternalInitializeAt: clientEntry.record.lastExternalInitializeAt || null,
+      protocolVersion: null,
+      serverName: null,
+      toolsDiscovered: [],
+      resourcesDiscovered: [],
+      latencyMs: Math.max(1, Date.now() - started),
+      errorCode: 'AUTH_REQUIRED',
+      errorMessage: 'No in-memory client token is held after restart. Rotate the token or test externally with the client credential.',
+    };
+  }
+
+  const callMcp = async (id, method, params = {}, sessionId = null) => {
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'X-Hostline-Self-Test': selfTestNonce,
+    };
+    if (sessionId) headers['Mcp-Session-Id'] = sessionId;
+    const res = await fetch(mcpUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    const body = await res.json();
+    return { res, body };
+  };
+
+  try {
+    const init = await callMcp(1, 'initialize', {
+      protocolVersion: PROTOCOL_VERSION,
+      clientInfo: { name: 'hostline-self-test', version: AGENT_VERSION },
+      capabilities: {},
+    });
+
+    if (init.res.status === 401) {
+      return {
+        clientId,
+        checkedAt: new Date().toISOString(),
+        agentHealthy,
+        reachable: true,
+        authValid: false,
+        handshakeOk: false,
+        externalClientVerified: Boolean(clientEntry.record.externalClientVerified),
+        lastExternalInitializeAt: clientEntry.record.lastExternalInitializeAt || null,
+        protocolVersion: null,
+        serverName: null,
+        toolsDiscovered: [],
+        resourcesDiscovered: [],
+        latencyMs: Math.max(1, Date.now() - started),
+        errorCode: init.body?.error?.code || 'AUTH_REQUIRED',
+        errorMessage: init.body?.error?.message || 'Authentication rejected by /mcp endpoint.',
+      };
+    }
+
+    const sessionId = init.res.headers.get('mcp-session-id');
+    const handshakeOk = init.res.ok && Boolean(init.body?.result?.protocolVersion);
+
+    const toolsResp = await callMcp(2, 'tools/list', {}, sessionId);
+    const resResp = await callMcp(3, 'resources/list', {}, sessionId);
+
+    // Cleanly terminate self-test session so it does not linger as an active external session
+    if (sessionId) {
+      await fetch(mcpUrl, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Mcp-Session-Id': sessionId,
+          'X-Hostline-Self-Test': selfTestNonce,
+        },
+      }).catch(() => {});
+    }
+
+    return {
+      clientId,
+      checkedAt: new Date().toISOString(),
+      agentHealthy,
+      reachable: true,
+      authValid: true,
+      handshakeOk,
+      externalClientVerified: Boolean(clientEntry.record.externalClientVerified),
+      lastExternalInitializeAt: clientEntry.record.lastExternalInitializeAt || null,
+      protocolVersion: init.body?.result?.protocolVersion || null,
+      serverName: init.body?.result?.serverInfo?.name || null,
+      capabilities: init.body?.result?.capabilities || {},
+      toolsDiscovered: Array.isArray(toolsResp.body?.result?.tools)
+        ? toolsResp.body.result.tools.map((t) => t.name)
+        : [],
+      resourcesDiscovered: Array.isArray(resResp.body?.result?.resources)
+        ? resResp.body.result.resources.map((r) => r.uri)
+        : [],
+      latencyMs: Math.max(1, Date.now() - started),
+    };
+  } catch (err) {
+    return {
+      clientId,
+      checkedAt: new Date().toISOString(),
+      agentHealthy,
+      reachable: false,
+      authValid: false,
+      handshakeOk: false,
+      externalClientVerified: Boolean(clientEntry.record.externalClientVerified),
+      lastExternalInitializeAt: clientEntry.record.lastExternalInitializeAt || null,
+      protocolVersion: null,
+      serverName: null,
+      toolsDiscovered: [],
+      resourcesDiscovered: [],
+      latencyMs: Math.max(1, Date.now() - started),
+      errorCode: 'AGENT_OFFLINE',
+      errorMessage: err?.message || 'Could not reach /mcp endpoint.',
+    };
+  }
+}
+
+// --- MCP Streamable HTTP handlers (2025-11-05) ---
 async function handleMcpPost(req, res) {
-  const requestId = req.headers['x-hostline-request-id'] || crypto.randomUUID();
+  const requestId = String(req.headers['x-hostline-request-id'] || crypto.randomUUID());
+  const isSelfTest = isTrustedSelfTestRequest(req);
+
   const auth = verifyClientAuth(req);
   if (!auth.ok) {
-    appendAudit('warning', 'unauthenticated', 'mcp.auth_failed', '/mcp', 'blocked', String(requestId));
-    return sendError(res, auth.status, auth.code, auth.message, String(requestId));
+    appendAudit('warning', 'unauthenticated', 'mcp.auth_failed', auth.code, 'blocked', requestId);
+    return sendError(res, auth.status, auth.code, auth.message, requestId);
   }
 
-  let body;
+  // Validate MCP-Protocol-Version header when provided
+  const protoHeader = req.headers['mcp-protocol-version'];
+  if (protoHeader && !SUPPORTED_PROTOCOLS.includes(String(protoHeader))) {
+    return sendJson(
+      res,
+      400,
+      { jsonrpc: '2.0', id: null, error: { code: -32600, message: `Unsupported MCP-Protocol-Version header: ${protoHeader}` } },
+      requestId
+    );
+  }
+
+  let parsed;
   try {
-    body = await readJsonBody(req);
+    parsed = await readJsonBody(req);
   } catch (err) {
-    return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, String(requestId));
+    if (err?.code === 'PARSE_ERROR') {
+      return sendJson(
+        res,
+        400,
+        { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: malformed JSON body.' } },
+        requestId
+      );
+    }
+    return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
   }
 
-  if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
+  const body = parsed.value;
+  if (parsed.empty || !body || typeof body !== 'object' || Array.isArray(body) || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
     return sendJson(
       res,
       400,
       { jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request.' } },
-      String(requestId)
+      requestId
     );
   }
 
   const clientEntry = auth.client;
   const client = clientEntry.record;
-  client.lastHeartbeatAt = new Date().toISOString();
-  res.setHeader('Mcp-Session-Id', client.sessionId);
-
   const { id, method, params } = body;
+  const isNotification = !Object.prototype.hasOwnProperty.call(body, 'id') || id === undefined;
 
-  // Notifications have no id
-  if (method === 'notifications/initialized') {
-    if (client.status === 'idle' || client.status === 'disconnected') {
+  const incomingSessionId = req.headers['mcp-session-id'] ? String(req.headers['mcp-session-id']) : null;
+
+  if (method !== 'initialize' && incomingSessionId) {
+    const session = activeSessions.get(incomingSessionId);
+    if (!session || session.clientId !== client.clientId) {
+      return sendJson(
+        res,
+        404,
+        { jsonrpc: '2.0', id: id ?? null, error: { code: -32001, message: 'SESSION_NOT_FOUND: Invalid or terminated Mcp-Session-Id.' } },
+        requestId
+      );
+    }
+    session.lastSeenAt = new Date().toISOString();
+    res.setHeader('Mcp-Session-Id', incomingSessionId);
+  }
+
+  // Generic JSON-RPC notification handling (202 Accepted, empty body)
+  if (isNotification) {
+    if (method === 'notifications/initialized' && !isSelfTest) {
       client.status = 'connected';
-      emitEvent('client.connected', client, { clientId: client.clientId, sessionId: client.sessionId });
+      client.lastHeartbeatAt = new Date().toISOString();
+      emitEvent('client.connected', client, { clientId: client.clientId, sessionId: incomingSessionId || client.sessionId });
     }
     res.statusCode = 202;
     res.end();
@@ -1374,20 +2124,38 @@ async function handleMcpPost(req, res) {
   }
 
   if (method === 'initialize') {
-    const identity = buildServerIdentity();
-    if (client.status === 'idle' || client.status === 'disconnected') {
+    const requestedProto = typeof params?.protocolVersion === 'string' ? params.protocolVersion : PROTOCOL_VERSION;
+    const negotiatedProto = SUPPORTED_PROTOCOLS.includes(requestedProto) ? requestedProto : PROTOCOL_VERSION;
+    const newSessionId = `sess-${crypto.randomBytes(12).toString('hex')}`;
+    activeSessions.set(newSessionId, {
+      clientId: client.clientId,
+      createdAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
+      protocolVersion: negotiatedProto,
+      externalInitialized: !isSelfTest,
+    });
+    res.setHeader('Mcp-Session-Id', newSessionId);
+
+    if (!isSelfTest) {
+      client.sessionId = newSessionId;
       client.status = 'connected';
-      emitEvent('client.connected', client, { clientId: client.clientId, sessionId: client.sessionId });
+      client.lastHeartbeatAt = new Date().toISOString();
+      client.externalClientVerified = true;
+      client.lastExternalInitializeAt = new Date().toISOString();
+      persistState();
+      emitEvent('client.connected', client, { clientId: client.clientId, sessionId: newSessionId });
+      appendAudit('info', client.displayName, 'mcp.initialize', negotiatedProto, 'allowed', requestId);
     }
-    appendAudit('info', client.displayName, 'mcp.initialize', PROTOCOL_VERSION, 'allowed', String(requestId));
+
+    const identity = buildServerIdentity();
     return sendJson(
       res,
       200,
       {
         jsonrpc: '2.0',
-        id: id ?? null,
+        id,
         result: {
-          protocolVersion: PROTOCOL_VERSION,
+          protocolVersion: negotiatedProto,
           capabilities: {
             tools: { listChanged: false },
             resources: { listChanged: false, subscribe: false },
@@ -1402,15 +2170,15 @@ async function handleMcpPost(req, res) {
             icons: identity.icons,
           },
           instructions:
-            'Hostline enforces loopback-only access, allowlisted filesystem roots, and explicit operator approval for writes, deletes, and command execution. Read hostline://setup/walkthrough for setup guidance.',
+            'Hostline enforces loopback-only access, TOCTOU-resistant allowlisted filesystem roots, explicit executable allowlisting, and explicit operator approval for writes, renames, deletes, and command execution.',
         },
       },
-      String(requestId)
+      requestId
     );
   }
 
   if (method === 'ping') {
-    return sendJson(res, 200, { jsonrpc: '2.0', id: id ?? null, result: {} }, String(requestId));
+    return sendJson(res, 200, { jsonrpc: '2.0', id, result: {} }, requestId);
   }
 
   if (method === 'tools/list') {
@@ -1430,7 +2198,7 @@ async function handleMcpPost(req, res) {
         category: t.category,
       },
     }));
-    return sendJson(res, 200, { jsonrpc: '2.0', id: id ?? null, result: { tools: visibleTools } }, String(requestId));
+    return sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: visibleTools } }, requestId);
   }
 
   if (method === 'tools/call') {
@@ -1440,8 +2208,8 @@ async function handleMcpPost(req, res) {
       return sendJson(
         res,
         200,
-        { jsonrpc: '2.0', id: id ?? null, error: { code: -32602, message: 'tools/call requires string params.name.' } },
-        String(requestId)
+        { jsonrpc: '2.0', id, error: { code: -32602, message: 'tools/call requires string params.name.' } },
+        requestId
       );
     }
     const outcome = await executeToolCall(clientEntry, toolName, toolArgs);
@@ -1450,47 +2218,37 @@ async function handleMcpPost(req, res) {
       200,
       {
         jsonrpc: '2.0',
-        id: id ?? null,
+        id,
         result: {
           content: [{ type: 'text', text: JSON.stringify(outcome.payload, null, 2) }],
           isError: outcome.isError,
         },
       },
-      String(requestId)
+      requestId
     );
   }
 
   if (method === 'resources/list') {
-    return sendJson(res, 200, { jsonrpc: '2.0', id: id ?? null, result: { resources: RESOURCES } }, String(requestId));
+    return sendJson(res, 200, { jsonrpc: '2.0', id, result: { resources: RESOURCES } }, requestId);
   }
 
   if (method === 'resources/read') {
     const uri = params?.uri;
     const resource = typeof uri === 'string' ? readMcpResourceByUri(uri) : null;
     if (!resource) {
-      return sendJson(
-        res,
-        200,
-        { jsonrpc: '2.0', id: id ?? null, error: { code: -32002, message: `Resource not found: ${uri}` } },
-        String(requestId)
-      );
+      return sendJson(res, 200, { jsonrpc: '2.0', id, error: { code: -32002, message: `Resource not found: ${uri}` } }, requestId);
     }
-    return sendJson(res, 200, { jsonrpc: '2.0', id: id ?? null, result: { contents: [resource] } }, String(requestId));
+    return sendJson(res, 200, { jsonrpc: '2.0', id, result: { contents: [resource] } }, requestId);
   }
 
   if (method === 'prompts/list') {
-    return sendJson(res, 200, { jsonrpc: '2.0', id: id ?? null, result: { prompts: PROMPTS } }, String(requestId));
+    return sendJson(res, 200, { jsonrpc: '2.0', id, result: { prompts: PROMPTS } }, requestId);
   }
 
   if (method === 'prompts/get') {
     const name = params?.name;
     if (name !== 'hostline_setup_walkthrough') {
-      return sendJson(
-        res,
-        200,
-        { jsonrpc: '2.0', id: id ?? null, error: { code: -32602, message: `Prompt not found: ${name}` } },
-        String(requestId)
-      );
+      return sendJson(res, 200, { jsonrpc: '2.0', id, error: { code: -32602, message: `Prompt not found: ${name}` } }, requestId);
     }
     const targetClient = typeof params?.arguments?.client === 'string' ? params.arguments.client : client.displayName;
     return sendJson(
@@ -1498,29 +2256,70 @@ async function handleMcpPost(req, res) {
       200,
       {
         jsonrpc: '2.0',
-        id: id ?? null,
+        id,
         result: {
           description: 'Interactive setup and permission verification walkthrough for Hostline.',
-          messages: [
-            {
-              role: 'user',
-              content: { type: 'text', text: renderWalkthroughMarkdown(targetClient) },
-            },
-          ],
+          messages: [{ role: 'user', content: { type: 'text', text: renderWalkthroughMarkdown(targetClient) } }],
         },
       },
-      String(requestId)
+      requestId
     );
   }
 
-  return sendJson(
-    res,
-    200,
-    { jsonrpc: '2.0', id: id ?? null, error: { code: -32601, message: `Method not found: ${method}` } },
-    String(requestId)
-  );
+  return sendJson(res, 200, { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }, requestId);
 }
 
+function handleMcpGetSse(req, res, requestId) {
+  const accept = String(req.headers.accept || '');
+  if (!accept.includes('text/event-stream')) {
+    res.setHeader('Allow', 'POST, GET, DELETE');
+    return sendError(res, 406, 'INVALID_REQUEST', 'GET /mcp requires Accept: text/event-stream.', requestId);
+  }
+  const auth = verifyClientAuth(req);
+  if (!auth.ok) return sendError(res, auth.status, auth.code, auth.message, requestId);
+
+  const incomingSessionId = req.headers['mcp-session-id'] ? String(req.headers['mcp-session-id']) : null;
+  if (incomingSessionId) {
+    const session = activeSessions.get(incomingSessionId);
+    if (!session || session.clientId !== auth.client.record.clientId) {
+      return sendError(res, 404, 'SESSION_NOT_FOUND', 'Unknown or terminated Mcp-Session-Id.', requestId);
+    }
+  }
+
+  const clientId = auth.client.record.clientId;
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  if (!mcpSseSubscribers.has(clientId)) mcpSseSubscribers.set(clientId, new Set());
+  mcpSseSubscribers.get(clientId).add(res);
+
+  const lastEventId = req.headers['last-event-id'];
+  if (lastEventId && /^\d+$/.test(String(lastEventId))) {
+    const since = Number(lastEventId);
+    for (const evt of eventBuffer) {
+      if (Number(evt.eventId) > since && (!evt.clientId || evt.clientId === clientId)) {
+        res.write(`id: ${evt.eventId}\nevent: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
+      }
+    }
+  } else {
+    res.write(': hostline-mcp-stream-ready\n\n');
+  }
+
+  const heartbeat = setInterval(() => {
+    try { res.write(': heartbeat\n\n'); } catch { clearInterval(heartbeat); mcpSseSubscribers.get(clientId)?.delete(res); }
+  }, 15000);
+  heartbeat.unref?.();
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    mcpSseSubscribers.get(clientId)?.delete(res);
+  });
+}
+
+// --- HTTP Server ---
 const server = http.createServer(async (req, res) => {
   const requestId = String(req.headers['x-hostline-request-id'] || crypto.randomUUID());
 
@@ -1538,7 +2337,6 @@ const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url || '/', `http://${config.host}:${boundPort}`);
   const pathname = parsedUrl.pathname;
 
-  // Health check (minimal non-sensitive info)
   if (req.method === 'GET' && pathname === '/api/v1/health') {
     return sendOk(
       res,
@@ -1552,27 +2350,43 @@ const server = http.createServer(async (req, res) => {
     );
   }
 
-  // Real MCP Streamable HTTP endpoint
   if (pathname === '/mcp') {
     if (req.method === 'POST') return handleMcpPost(req, res);
+    if (req.method === 'GET') return handleMcpGetSse(req, res, requestId);
     if (req.method === 'DELETE') {
       const auth = verifyClientAuth(req);
       if (!auth.ok) return sendError(res, auth.status, auth.code, auth.message, requestId);
-      auth.client.record.status = 'disconnected';
-      emitEvent('client.disconnected', auth.client.record, { clientId: auth.client.record.clientId });
-      return sendOk(res, { disconnected: true }, requestId);
+      const isSelfTest = isTrustedSelfTestRequest(req);
+      const incomingSessionId = req.headers['mcp-session-id'] ? String(req.headers['mcp-session-id']) : null;
+      if (incomingSessionId) {
+        const session = activeSessions.get(incomingSessionId);
+        if (!session || session.clientId !== auth.client.record.clientId) {
+          return sendError(res, 404, 'SESSION_NOT_FOUND', 'Unknown or already terminated Mcp-Session-Id.', requestId);
+        }
+        activeSessions.delete(incomingSessionId);
+      } else {
+        for (const [sid, s] of activeSessions.entries()) {
+          if (s.clientId === auth.client.record.clientId) activeSessions.delete(sid);
+        }
+      }
+      if (!isSelfTest) {
+        auth.client.record.status = 'disconnected';
+        emitEvent('client.disconnected', auth.client.record, { clientId: auth.client.record.clientId });
+      }
+      return sendOk(res, { disconnected: true, sessionId: incomingSessionId }, requestId);
     }
-    return sendError(res, 405, 'INVALID_REQUEST', 'Use POST /mcp for JSON-RPC 2.0 MCP requests.', requestId);
+    res.setHeader('Allow', 'POST, GET, DELETE');
+    return sendError(res, 405, 'INVALID_REQUEST', 'Method not allowed on /mcp.', requestId);
   }
 
-  // All remaining /api/v1/* endpoints require operator auth (and CSRF for state changes)
+  // Operator auth (and CSRF for state changes)
   const isMutation = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE';
   const auth = verifyOperatorAuth(req, isMutation);
   if (!auth.ok) {
     return sendError(res, auth.status, auth.code, auth.message, requestId);
   }
 
-  // SSE stream with Last-Event-ID replay
+  // Dashboard SSE stream
   if (req.method === 'GET' && pathname === '/api/v1/events') {
     res.statusCode = 200;
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1600,12 +2414,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     const heartbeat = setInterval(() => {
-      try {
-        res.write(': heartbeat\n\n');
-      } catch {
-        clearInterval(heartbeat);
-        sseSubscribers.delete(res);
-      }
+      try { res.write(': heartbeat\n\n'); } catch { clearInterval(heartbeat); sseSubscribers.delete(res); }
     }, 15000);
     heartbeat.unref?.();
 
@@ -1662,7 +2471,7 @@ const server = http.createServer(async (req, res) => {
     try {
       const requested = parsedUrl.searchParams.get('path') || '';
       const includeHidden = parsedUrl.searchParams.get('includeHidden') === 'true';
-      const { resolved, root } = resolveAllowedPath(requested, canonicalRoots.map((r) => r.id));
+      const { resolved, root } = resolveAllowedPath(requested, canonicalRoots.map((r) => r.id), { rejectSymlinks: true });
       const dirents = fs.readdirSync(resolved, { withFileTypes: true });
       const entries = dirents
         .filter((d) => includeHidden || !d.name.startsWith('.'))
@@ -1674,9 +2483,7 @@ const server = http.createServer(async (req, res) => {
             const st = fs.lstatSync(full);
             sizeBytes = st.size;
             modifiedAt = st.mtime.toISOString();
-          } catch {
-            // Keep defaults
-          }
+          } catch { /* ignore */ }
           return {
             name: d.name,
             path: full,
@@ -1699,79 +2506,39 @@ const server = http.createServer(async (req, res) => {
         requestId
       );
     } catch (err) {
-      return sendError(res, err.code === 'PATH_OUTSIDE_ALLOWLIST' ? 403 : 400, err.code || 'INTERNAL_ERROR', err.message, requestId);
+      return sendError(res, err.code === 'PATH_OUTSIDE_ALLOWLIST' || err.code === 'SYMLINK_FORBIDDEN' ? 403 : 400, err.code || 'INTERNAL_ERROR', err.message, requestId);
     }
   }
 
   if (req.method === 'POST' && pathname === '/api/v1/fs/open-location') {
     try {
-      const body = await readJsonBody(req);
-      const targetId = body?.targetId;
+      const parsed = await readJsonBody(req);
+      const targetId = parsed.value?.targetId;
       const resolvedPath = resolveKnownConfigLocation(targetId);
-      if (!resolvedPath) {
-        return sendError(res, 400, 'INVALID_REQUEST', 'Unknown configuration location identifier.', requestId);
-      }
-      const folderToOpen = fs.existsSync(resolvedPath) && fs.statSync(resolvedPath).isDirectory()
-        ? resolvedPath
-        : path.dirname(resolvedPath);
+      if (!resolvedPath) return sendError(res, 400, 'INVALID_REQUEST', 'Unknown configuration location identifier.', requestId);
+      const folderToOpen = fs.existsSync(resolvedPath) && fs.statSync(resolvedPath).isDirectory() ? resolvedPath : path.dirname(resolvedPath);
       if (!fs.existsSync(folderToOpen)) {
-        return sendOk(
-          res,
-          {
-            supported: true,
-            targetId,
-            resolvedPath,
-            opened: false,
-            message: `Directory does not exist yet on this machine: ${folderToOpen}`,
-          },
-          requestId
-        );
+        return sendOk(res, { supported: true, targetId, resolvedPath, opened: false, message: `Directory does not exist yet: ${folderToOpen}` }, requestId);
       }
       const opener = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
       const child = spawn(opener, [folderToOpen], { detached: true, stdio: 'ignore', shell: false });
-      child.on('error', () => {
-        // Headless environment may not have GUI opener
-      });
+      child.on('error', () => {});
       child.unref();
       appendAudit('info', 'operator', 'fs.open_location', folderToOpen, 'allowed', requestId);
-      return sendOk(
-        res,
-        {
-          supported: true,
-          targetId,
-          resolvedPath,
-          opened: true,
-          message: `Requested OS file manager for ${folderToOpen}`,
-        },
-        requestId
-      );
+      return sendOk(res, { supported: true, targetId, resolvedPath, opened: true, message: `Requested OS file manager for ${folderToOpen}` }, requestId);
     } catch (err) {
       return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
     }
   }
 
-  if (req.method === 'GET' && pathname === '/api/v1/mcp/identity') {
-    return sendOk(res, buildServerIdentity(), requestId);
-  }
-
-  if (req.method === 'GET' && pathname === '/api/v1/mcp/tools') {
-    return sendOk(
-      res,
-      TOOLS.map(({ inputSchema, ...rest }) => rest),
-      requestId
-    );
-  }
-
-  if (req.method === 'GET' && pathname === '/api/v1/mcp/resources') {
-    return sendOk(res, RESOURCES, requestId);
-  }
+  if (req.method === 'GET' && pathname === '/api/v1/mcp/identity') return sendOk(res, buildServerIdentity(), requestId);
+  if (req.method === 'GET' && pathname === '/api/v1/mcp/tools') return sendOk(res, TOOLS.map(({ inputSchema, ...rest }) => rest), requestId);
+  if (req.method === 'GET' && pathname === '/api/v1/mcp/resources') return sendOk(res, RESOURCES, requestId);
 
   if (req.method === 'GET' && pathname === '/api/v1/mcp/resources/read') {
     const uri = parsedUrl.searchParams.get('uri') || '';
     const resource = readMcpResourceByUri(uri);
-    if (!resource) {
-      return sendError(res, 404, 'NOT_FOUND', `Unknown MCP resource URI: ${uri}`, requestId);
-    }
+    if (!resource) return sendError(res, 404, 'NOT_FOUND', `Unknown MCP resource URI: ${uri}`, requestId);
     return sendOk(res, resource, requestId);
   }
 
@@ -1781,7 +2548,8 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && pathname === '/api/v1/mcp/clients') {
     try {
-      const body = await readJsonBody(req);
+      const parsed = await readJsonBody(req);
+      const body = parsed.value;
       const displayName = String(body?.displayName || '').trim();
       if (!displayName) return sendError(res, 400, 'INVALID_REQUEST', 'displayName is required.', requestId);
       const slug = displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom';
@@ -1789,7 +2557,7 @@ const server = http.createServer(async (req, res) => {
       const allowedCategories = Array.isArray(body?.allowedToolCategories)
         ? body.allowedToolCategories.filter((c) => ['system', 'filesystem', 'terminal', 'process', 'search'].includes(c))
         : ['system', 'filesystem'];
-      const created = createDefaultClient({
+      const created = createClientEntry({
         clientId,
         displayName,
         vendor: ['openai', 'anthropic', 'google', 'codex', 'custom'].includes(body?.vendor) ? body.vendor : 'custom',
@@ -1797,9 +2565,10 @@ const server = http.createServer(async (req, res) => {
         allowedToolCategories: allowedCategories.length ? allowedCategories : ['system'],
       });
       clients.set(clientId, created);
+      persistState();
       appendAudit('info', 'operator', 'client.created', displayName, 'allowed', requestId);
       emitEvent('client.connected', created.record, { clientId });
-      return sendOk(res, { client: created.record, issuedToken: created.issuedToken }, requestId, 201);
+      return sendOk(res, { client: created.record, issuedToken: selfTestTokens.get(clientId) }, requestId, 201);
     } catch (err) {
       return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
     }
@@ -1810,14 +2579,37 @@ const server = http.createServer(async (req, res) => {
     const clientId = decodeURIComponent(clientStatusMatch[1]);
     const entry = clients.get(clientId);
     if (!entry) return sendError(res, 404, 'NOT_FOUND', `Client "${clientId}" not found.`, requestId);
-    const body = await readJsonBody(req);
-    const nextStatus = body?.status;
+    const parsed = await readJsonBody(req);
+    const nextStatus = parsed.value?.status;
     if (!['connected', 'idle', 'paused', 'revoked', 'disconnected'].includes(nextStatus)) {
       return sendError(res, 400, 'INVALID_REQUEST', 'Invalid client status.', requestId);
     }
     entry.record.status = nextStatus;
+    if (nextStatus === 'revoked') {
+      for (const [sid, s] of activeSessions.entries()) {
+        if (s.clientId === clientId) activeSessions.delete(sid);
+      }
+      entry.record.externalClientVerified = false;
+    }
+    persistState();
     appendAudit(nextStatus === 'revoked' ? 'warning' : 'info', 'operator', `client.status:${nextStatus}`, entry.record.displayName, 'allowed', requestId);
     emitEvent(nextStatus === 'disconnected' || nextStatus === 'revoked' ? 'client.disconnected' : 'client.connected', entry.record, { clientId });
+    return sendOk(res, entry.record, requestId);
+  }
+
+  const clientExpiryMatch = pathname.match(/^\/api\/v1\/mcp\/clients\/([^/]+)\/expiry$/);
+  if (req.method === 'PATCH' && clientExpiryMatch) {
+    const clientId = decodeURIComponent(clientExpiryMatch[1]);
+    const entry = clients.get(clientId);
+    if (!entry) return sendError(res, 404, 'NOT_FOUND', `Client "${clientId}" not found.`, requestId);
+    const parsed = await readJsonBody(req);
+    const iso = parsed.value?.tokenExpiresAt;
+    if (typeof iso !== 'string' || !Number.isFinite(Date.parse(iso))) {
+      return sendError(res, 400, 'INVALID_REQUEST', 'tokenExpiresAt must be a valid ISO timestamp.', requestId);
+    }
+    entry.record.tokenExpiresAt = new Date(Date.parse(iso)).toISOString();
+    persistState();
+    appendAudit('warning', 'operator', 'client.expiry_updated', entry.record.displayName, 'allowed', requestId);
     return sendOk(res, entry.record, requestId);
   }
 
@@ -1826,12 +2618,21 @@ const server = http.createServer(async (req, res) => {
     const clientId = decodeURIComponent(clientRotateMatch[1]);
     const entry = clients.get(clientId);
     if (!entry) return sendError(res, 404, 'NOT_FOUND', `Client "${clientId}" not found.`, requestId);
+    // Permanently revoke previous hash so rotated token cannot be reused even after restart
+    if (entry.tokenHash) {
+      entry.previousTokenHashes = [...entry.previousTokenHashes, entry.tokenHash].slice(-20);
+    }
     const newToken = randomToken(32);
     entry.tokenHash = sha256Hex(newToken);
-    entry.issuedToken = newToken;
     entry.record.tokenFingerprint = makeFingerprint(newToken);
-    entry.record.tokenExpiresAt = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString();
+    entry.record.tokenExpiresAt = new Date(Date.now() + config.tokenTtlDays * 24 * 3600 * 1000).toISOString();
+    entry.record.externalClientVerified = false;
     if (entry.record.status === 'revoked') entry.record.status = 'idle';
+    selfTestTokens.set(clientId, newToken);
+    for (const [sid, s] of activeSessions.entries()) {
+      if (s.clientId === clientId) activeSessions.delete(sid);
+    }
+    persistState();
     appendAudit('warning', 'operator', 'client.token_rotated', entry.record.displayName, 'allowed', requestId);
     return sendOk(res, { client: entry.record, issuedToken: newToken }, requestId);
   }
@@ -1841,26 +2642,9 @@ const server = http.createServer(async (req, res) => {
     const clientId = decodeURIComponent(clientTestMatch[1]);
     const entry = clients.get(clientId);
     if (!entry) return sendError(res, 404, 'NOT_FOUND', `Client "${clientId}" not found.`, requestId);
-    const testStart = Date.now();
-    const isRevoked = entry.record.status === 'revoked';
-    const result = {
-      clientId,
-      checkedAt: new Date().toISOString(),
-      reachable: true,
-      authValid: !isRevoked,
-      handshakeOk: !isRevoked,
-      protocolVersion: !isRevoked ? PROTOCOL_VERSION : null,
-      serverName: !isRevoked ? 'hostline-windows-agent' : null,
-      toolsDiscovered: !isRevoked
-        ? TOOLS.filter((t) => t.enabled && entry.record.allowedToolCategories.includes(t.category)).map((t) => t.name)
-        : [],
-      resourcesDiscovered: !isRevoked ? RESOURCES.map((r) => r.uri) : [],
-      latencyMs: Math.max(1, Date.now() - testStart),
-      ...(isRevoked ? { errorMessage: 'Client token is revoked. Rotate token before reconnecting.' } : {}),
-    };
-    entry.record.lastHeartbeatAt = result.checkedAt;
+    const result = await performRealMcpSelfTest(clientId, entry);
     emitEvent('mcp.client.tested', result, { clientId });
-    appendAudit(isRevoked ? 'warning' : 'info', 'operator', 'mcp.client_test', entry.record.displayName, isRevoked ? 'blocked' : 'allowed', requestId);
+    appendAudit(result.handshakeOk ? 'info' : 'warning', 'operator', 'mcp.client_test', entry.record.displayName, result.handshakeOk ? 'allowed' : 'blocked', requestId);
     return sendOk(res, result, requestId);
   }
 
@@ -1873,11 +2657,9 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && cancelMatch) {
     const targetRequestId = decodeURIComponent(cancelMatch[1]);
     const active = activeExecutions.get(targetRequestId);
-    if (!active) {
-      return sendError(res, 404, 'NOT_FOUND', `No active execution found for ${targetRequestId}.`, requestId);
-    }
+    if (!active) return sendError(res, 404, 'NOT_FOUND', `No active execution found for ${targetRequestId}.`, requestId);
     active.abortController.abort();
-    // Also cancel any pending approval belonging to this requestId
+    active.killTree?.();
     for (const [aid, reqObj] of approvals.entries()) {
       if (reqObj.requestId === targetRequestId && reqObj.status === 'pending') {
         const pending = pendingApprovals.get(aid);
@@ -1897,8 +2679,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && pathname === '/api/v1/approvals') {
-    const list = Array.from(approvals.values()).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
-    return sendOk(res, list, requestId);
+    return sendOk(res, Array.from(approvals.values()).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt)), requestId);
   }
 
   const decisionMatch = pathname.match(/^\/api\/v1\/approvals\/([^/]+)\/decision$/);
@@ -1911,12 +2692,12 @@ const server = http.createServer(async (req, res) => {
       return sendError(res, 409, 'CONFLICT', `Approval "${approvalId}" is already ${reqObj.status}.`, requestId);
     }
     try {
-      const body = await readJsonBody(req);
-      const decision = body?.decision;
+      const parsed = await readJsonBody(req);
+      const decision = parsed.value?.decision;
       if (decision !== 'approve' && decision !== 'deny') {
         return sendError(res, 400, 'INVALID_REQUEST', 'decision must be "approve" or "deny".', requestId);
       }
-      const note = typeof body?.note === 'string' ? body.note.slice(0, 300) : undefined;
+      const note = typeof parsed.value?.note === 'string' ? redactSecrets(parsed.value.note.slice(0, 300)) : undefined;
       reqObj.status = decision === 'approve' ? 'approved' : 'denied';
       reqObj.decidedAt = new Date().toISOString();
       reqObj.decidedBy = 'operator';
@@ -1930,11 +2711,7 @@ const server = http.createServer(async (req, res) => {
         decision === 'approve' ? 'confirmed' : 'blocked',
         reqObj.requestId
       );
-      pending.settle({
-        approved: decision === 'approve',
-        code: decision === 'approve' ? 'OK' : 'APPROVAL_DENIED',
-        approval: reqObj,
-      });
+      pending.settle({ approved: decision === 'approve', code: decision === 'approve' ? 'OK' : 'APPROVAL_DENIED', approval: reqObj });
       return sendOk(res, reqObj, requestId);
     } catch (err) {
       return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
@@ -1944,12 +2721,10 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && pathname === '/api/v1/security/policy') {
     return sendOk(res, { ...policy, port: boundPort }, requestId);
   }
-
   if (req.method === 'GET' && pathname === '/api/v1/audit') {
     const limit = Math.max(1, Math.min(400, Number(parsedUrl.searchParams.get('limit') || 100)));
     return sendOk(res, auditEntries.slice(0, limit), requestId);
   }
-
   if (req.method === 'GET' && pathname === '/api/v1/logs') {
     const limit = Math.max(1, Math.min(300, Number(parsedUrl.searchParams.get('limit') || 150)));
     return sendOk(res, logEntries.slice(0, limit), requestId);
@@ -1971,30 +2746,51 @@ server.listen(config.port, config.host, () => {
     operatorToken,
     csrfToken,
     allowedRoots: canonicalRoots.map((r) => r.path),
+    allowedExecutables: allowedExecutablesResolved,
     clientTokens: initialClientCredentials,
     generatedAt: startedAtIso,
   };
 
+  const sealed = sealWithDpapiIfWindows(JSON.stringify(runtimeCredentials));
+  policy.dpapiVaultSealed = sealed.protected;
   try {
-    fs.writeFileSync(credentialsFile, JSON.stringify(runtimeCredentials, null, 2), { mode: 0o600 });
+    writeAtomicPrivateFile(
+      dpapiVaultFile,
+      JSON.stringify({ schemaVersion: 1, method: sealed.method, protected: sealed.protected, updatedAt: startedAtIso, ...(sealed.ciphertext ? { ciphertext: sealed.ciphertext } : {}) }, null, 2)
+    );
+  } catch (err) {
+    recordLog('WARN', 'vault', `Could not write vault metadata: ${err.message}`);
+  }
+
+  try {
+    writeAtomicPrivateFile(credentialsFile, JSON.stringify(runtimeCredentials, null, 2));
   } catch (err) {
     recordLog('WARN', 'startup', `Could not write runtime credentials file: ${err.message}`);
   }
 
+  persistState();
   recordLog('INFO', 'startup', `Hostline local MCP agent v${AGENT_VERSION} listening on http://${config.host}:${boundPort}`);
   appendAudit('info', 'agent', 'agent.started', `http://${config.host}:${boundPort}`, 'allowed', 'startup');
+  hardenFileAcl(auditFile);
+  hardenFileAcl(agentLogFile);
 
   if (!config.quiet) {
     console.log(`Hostline Local MCP Agent v${AGENT_VERSION}`);
     console.log(`  Dashboard API : http://${config.host}:${boundPort}/api/v1/health`);
     console.log(`  MCP Endpoint  : http://${config.host}:${boundPort}/mcp`);
     console.log(`  Allowlisted   : ${canonicalRoots.map((r) => r.path).join(', ')}`);
-    console.log(`  Credentials   : ${credentialsFile} (mode 0600, contains operator & per-client tokens)`);
+    console.log(`  Exec allowlist: ${allowedExecutablesResolved.length ? allowedExecutablesResolved.join(', ') : '(none - strict default)'}`);
+    console.log(`  Vault sealing : ${sealed.method}`);
+    console.log(`  Credentials   : ${credentialsFile}`);
   }
 });
 
 function shutdown(signal) {
   recordLog('INFO', 'shutdown', `Received ${signal}; closing Hostline agent cleanly.`);
+  for (const [, active] of activeExecutions.entries()) {
+    active.abortController.abort();
+    active.killTree?.();
+  }
   for (const [aid, pending] of pendingApprovals.entries()) {
     const reqObj = approvals.get(aid);
     if (reqObj) {
@@ -2004,12 +2800,14 @@ function shutdown(signal) {
     pending.settle({ approved: false, code: 'CANCELLED', approval: reqObj });
   }
   for (const sub of sseSubscribers) {
-    try {
-      sub.end();
-    } catch {
-      // Ignore
+    try { sub.end(); } catch { /* ignore */ }
+  }
+  for (const set of mcpSseSubscribers.values()) {
+    for (const sub of set) {
+      try { sub.end(); } catch { /* ignore */ }
     }
   }
+  persistState();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref?.();
 }

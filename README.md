@@ -1,51 +1,62 @@
 # Hostline
 
-Local-first Windows desktop orchestration connecting ChatGPT, Claude, Codex, Gemini, and compatible MCP clients to a workstation through a scoped, loopback-only local agent.
+Local-first Windows desktop orchestration connecting ChatGPT, Claude, Codex, Antigravity CLI, and compatible MCP clients to a workstation through a scoped, loopback-only local agent.
 
 - **Official Website:** https://hostline.vercel.app/
 - **Repository:** https://github.com/s-inbarasan/Hostline
+- **Version:** `0.5.0` (MCP Streamable HTTP `2025-11-05`)
 
-> **Implementation status:** This repository delivers the Hostline web frontend, technical documentation, intelligent Windows `.bat` dependency checker & bootstrapper, runnable zero-dependency local Node.js MCP agent (`agent/hostline-agent.mjs`), live authenticated loopback console (`/live`), automated MCP integration tests (`npm run test:mcp`), typed protocol contracts (`/packages/protocol`), localhost HTTP/SSE adapter (`/packages/agent-stub`), and an isolated `/html-dev` sample dashboard preview. A signed standalone native Windows installer binary and OS DPAPI vault sealing are not yet published in this preview release.
+> **Release status:** This repository delivers the Hostline web frontend, technical documentation, Windows `hostline-setup.bat` / `hostline-uninstall.bat` lifecycle scripts (`v0.5.0`), safe Windows PowerShell lifecycle helper (`agent/hostline-lifecycle.ps1`), hardened zero-dependency local Node.js MCP agent (`agent/hostline-agent.mjs`), live authenticated loopback console (`/live`), 20-test automated MCP & adversarial security suite (`npm run test:mcp`), GitHub Actions CI matrix (`.github/workflows/ci.yml`), typed protocol contracts (`/packages/protocol`), localhost HTTP/SSE adapter (`/packages/agent-stub`), and an isolated `/html-dev` sample dashboard preview. A code-signed native Windows installer executable is not yet published.
 
 ## Architecture
 
 - **`src/`** — React 19 + TypeScript + Tailwind CSS v4 frontend:
   - `/` Landing page
-  - `/download` Windows bootstrapper download and installation lifecycle
+  - `/download` Windows setup script download and installation lifecycle
   - `/docs` and `/docs/*` (`installation`, `security`, `architecture`, `integrations`, `configuration`, `troubleshooting`, `api`)
-  - `/live` Real loopback-only console connecting to a running local Hostline agent over authenticated HTTP & SSE (in-memory tokens, zero mock fallback)
+  - `/live` Real loopback-only console connecting directly to a running Hostline agent over authenticated HTTP & SSE (in-memory tokens only, zero mock fallback, active security policy summary, exact approval details, self-test vs external client verification status)
   - `/html-dev` Isolated interactive dashboard preview (including `/html-dev/mcp-connections`) using strictly sample data
-- **`agent/`** — Zero-dependency Node.js local MCP agent (`hostline-agent.mjs`) implementing loopback HTTP/SSE, `POST /mcp` JSON-RPC 2.0 (`2025-11-05`), Hostline identity & icons, MCP resources/prompts/setup walkthrough card, allowlisted path confinement, approval-gated writes/deletes/command exec, and append-only `audit.jsonl`.
-- **`tests/`** — Real end-to-end integration test suite (`mcp-integration.test.mjs`) verifying auth, Origin/CSRF enforcement, MCP handshakes, tools, resources, path confinement, scope denial, SSE events, approval approve/deny/cancel flows, reconnect replay, and audit logging.
-- **`packages/protocol/`** — Framework-agnostic TypeScript interfaces shared by dashboard and agent.
-- **`packages/agent-stub/`** — Authenticated loopback HTTP/SSE client with strict origin checks and `Last-Event-ID` reconnection.
-- **`public/installers/`** — Downloadable `hostline-setup.bat` (intelligent dependency & version checker with permission-gated `winget` install of missing required dependencies, persistent install logs, reparse-point safety, and atomic `agent.json` creation) and `hostline-uninstall.bat`.
+- **`agent/`**:
+  - `hostline-agent.mjs` (`v0.5.0`) — Zero-dependency Node.js local MCP agent implementing loopback-only binding, Streamable HTTP `2025-11-05` (`POST`, `GET` SSE, `DELETE` session termination, protocol negotiation, generic `202` notifications, `-32700` malformed JSON handling), TOCTOU-resistant filesystem access, explicit executable allowlisting (`shell: false`), DPAPI/ACL secret protection, persistent hashed token rotation/revocation/expiry, unforgeable self-test nonce, secret redaction, and append-only `audit.jsonl`.
+  - `hostline-lifecycle.ps1` — Safe Windows PowerShell `start` / `stop` / `restart` / `status` / `install-startup` / `remove-startup` helper that verifies PID ownership before terminating anything.
+- **`tests/mcp-integration.test.mjs`** — 20 end-to-end and adversarial integration tests (auth, CSRF, Origin, self-test nonce spoofing, path traversal/ADS/UNC, symlink escape, TOCTOU symlink substitution during pending approval, exclusive atomic writes, rename, empty default exec allowlist, shell interpreter rejection, literal arg execution, output truncation, timeout process-tree kill, Streamable HTTP `406`/`200`/`202`/`-32700`/`404`, persistent rotation/revocation/expiry across restarts, and plaintext secret leakage checks).
+- **`.github/workflows/ci.yml`** — CI matrix running typecheck, build, `npm run test:mcp`, `.bat` CRLF/label checks, and dependency audit on both `ubuntu-latest` and `windows-latest`.
+- **`public/installers/`** — Downloadable `hostline-setup.bat` (`v0.5.0`) and `hostline-uninstall.bat` (`v0.5.0`) with strict CRLF line endings.
 
 ## Central Branding
 
 All product identity values (product name, domain, tagline, port, release version, asset paths, and colors) live in `src/config/brand.ts`.
 
-## Local Development
+## Local Development & Verification
 
 ```bash
 npm install
 npm run dev
 ```
 
-Run the local MCP agent and integration tests:
+Run the hardened local MCP agent (strict empty executable allowlist by default):
 
 ```bash
 npm run agent
-npm run test:mcp
+# Optional: explicitly allowlist a binary for approval-gated term.exec
+node agent/hostline-agent.mjs --allow-exec /path/to/binary
 ```
 
-Build and type-check:
+Run verification:
 
 ```bash
+npm run test:mcp
 npm run typecheck
 npm run build
 ```
 
-## Browser Lifecycle
+## Verification Matrix (Honest Status)
 
-When connected to the local Hostline agent, closing the browser tab does **not** stop the background agent process. Stopping the agent is an explicit terminal or service control action. The `/html-dev` preview remains strictly isolated from your machine and never accesses host files, commands, or external AI services.
+| Check | Status | Environment |
+| --- | --- | --- |
+| 20 MCP & adversarial security tests (`npm run test:mcp`) | Passed | Linux sandbox (Node.js) |
+| TypeScript typecheck & production build | Passed | Linux sandbox |
+| Dependency audit (`bun audit`) | Passed (0 vulnerabilities) | Linux sandbox |
+| `.bat` CRLF & `:label` integrity check | Passed | Linux sandbox |
+| Windows DPAPI sealing, `icacls` ACLs, `taskkill /T /F`, junctions, `.bat`/`.ps1` runtime execution | Configured in CI (`windows-latest`), not executed locally | Requires Windows runner |
+| Live external clients (Claude Desktop, Codex CLI, ChatGPT, Antigravity CLI) | Not run in headless sandbox | Requires local desktop clients |

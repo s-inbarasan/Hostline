@@ -295,7 +295,41 @@ export function McpConnectionsView({
                     <p className="mt-1 break-all font-mono text-[11px] text-ink-muted">
                       {req.targetSummary}
                     </p>
-                    <p className="mt-1 text-xs text-ink-subtle">{req.reason}</p>
+                    {req.details && (
+                      <dl className="mt-2 grid gap-1 rounded-md border border-line bg-surface-subtle p-2.5 font-mono text-[11px] text-ink-muted">
+                        {req.details.resolvedExecutable && (
+                          <div className="flex flex-wrap gap-x-2">
+                            <dt className="text-ink-subtle">executable:</dt>
+                            <dd className="break-all text-ink">{req.details.resolvedExecutable}</dd>
+                          </div>
+                        )}
+                        {req.details.args && (
+                          <div className="flex flex-wrap gap-x-2">
+                            <dt className="text-ink-subtle">args:</dt>
+                            <dd className="break-all text-ink">{JSON.stringify(req.details.args)}</dd>
+                          </div>
+                        )}
+                        {req.details.cwd && (
+                          <div className="flex flex-wrap gap-x-2">
+                            <dt className="text-ink-subtle">cwd:</dt>
+                            <dd className="break-all text-ink">{req.details.cwd}</dd>
+                          </div>
+                        )}
+                        {req.details.path && (
+                          <div className="flex flex-wrap gap-x-2">
+                            <dt className="text-ink-subtle">path:</dt>
+                            <dd className="break-all text-ink">{req.details.path}</dd>
+                          </div>
+                        )}
+                        {req.details.destinationPath && (
+                          <div className="flex flex-wrap gap-x-2">
+                            <dt className="text-ink-subtle">destination:</dt>
+                            <dd className="break-all text-ink">{req.details.destinationPath}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    )}
+                    <p className="mt-1.5 text-xs text-ink-subtle">{req.reason}</p>
                   </div>
                   <span className="shrink-0 self-start rounded border border-line bg-surface px-2 py-0.5 font-mono text-[10px] text-status-warn">
                     {req.riskLevel.toUpperCase()} RISK
@@ -409,6 +443,17 @@ export function McpConnectionsView({
               <div>
                 <h3 className="font-display text-sm font-semibold text-ink">{activeGuide.label}</h3>
                 <p className="text-xs text-ink-muted">{activeGuide.transportLabel}</p>
+                {matchedClient && (
+                  <p className="mt-0.5 font-mono text-[11px] text-ink-subtle">
+                    External client:{' '}
+                    {matchedClient.externalClientVerified
+                      ? `verified${matchedClient.lastExternalInitializeAt ? ` (${new Date(matchedClient.lastExternalInitializeAt).toLocaleString()})` : ''}`
+                      : 'not yet initialized externally'}
+                    {matchedClient.tokenExpiresAt
+                      ? ` · Token expires ${new Date(matchedClient.tokenExpiresAt).toLocaleDateString()}`
+                      : ''}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -486,16 +531,24 @@ export function McpConnectionsView({
                     activeTest.handshakeOk ? 'text-status-ok' : 'text-status-err'
                   }`}
                 >
-                  {activeTest.handshakeOk ? 'HANDSHAKE OK' : 'CHECK FAILED'}
+                  {activeTest.handshakeOk ? 'HANDSHAKE OK' : activeTest.errorCode || 'CHECK FAILED'}
                 </span>
               </div>
-              <div className="mt-2 grid gap-2 sm:grid-cols-3 text-[11px] text-ink-muted">
+              <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-5 text-[11px] text-ink-muted">
+                <span>Agent health: {activeTest.agentHealthy === false ? 'offline' : 'healthy'}</span>
                 <span>Reachable: {activeTest.reachable ? 'yes' : 'no'}</span>
                 <span>Auth valid: {activeTest.authValid ? 'yes' : 'no'}</span>
                 <span>Protocol: {activeTest.protocolVersion ?? 'n/a'}</span>
+                <span>
+                  External verified:{' '}
+                  {activeTest.externalClientVerified ? 'yes' : 'no (self-test only)'}
+                </span>
               </div>
               {activeTest.errorMessage && (
-                <p className="mt-2 text-xs text-status-err">{activeTest.errorMessage}</p>
+                <p className="mt-2 text-xs text-status-err">
+                  {activeTest.errorCode ? `[${activeTest.errorCode}] ` : ''}
+                  {activeTest.errorMessage}
+                </p>
               )}
               {activeTest.toolsDiscovered.length > 0 && (
                 <p className="mt-2 font-mono text-[11px] text-ink-subtle">
