@@ -6,13 +6,17 @@ Local-first Windows desktop orchestration connecting ChatGPT, Claude, Codex, Ant
 - **Repository:** https://github.com/s-inbarasan/Hostline
 - **Version:** `0.5.0` (MCP Streamable HTTP `2025-11-05`)
 
-> **Release status:** This repository delivers the Hostline web frontend, technical documentation, Windows `hostline-setup.bat` / `hostline-uninstall.bat` lifecycle scripts (`v0.5.0`), safe Windows PowerShell lifecycle helper (`agent/hostline-lifecycle.ps1`), hardened zero-dependency local Node.js MCP agent (`agent/hostline-agent.mjs`), live authenticated loopback console (`/live`), 20-test automated MCP & adversarial security suite (`npm run test:mcp`), GitHub Actions CI matrix (`.github/workflows/ci.yml`), typed protocol contracts (`/packages/protocol`), localhost HTTP/SSE adapter (`/packages/agent-stub`), and an isolated `/html-dev` sample dashboard preview. A code-signed native Windows installer executable is not yet published.
+> **Release status:** This repository delivers the Hostline web frontend, technical documentation, self-contained Windows `hostline-setup.bat` bootstrapper and `hostline-uninstall.bat` (`v0.5.0`), safe Windows PowerShell lifecycle helper (`agent/hostline-lifecycle.ps1`), hardened zero-dependency local Node.js MCP agent (`agent/hostline-agent.mjs`), live authenticated loopback console (`/live`), 20-test automated MCP & adversarial security suite (`npm run test:mcp`), GitHub Actions CI matrix (`.github/workflows/ci.yml`), typed protocol contracts (`/packages/protocol`), localhost HTTP/SSE adapter (`/packages/agent-stub`), and an isolated `/html-dev` sample dashboard preview. A code-signed native Windows installer executable is not yet published.
+
+## Quick Install (Windows)
+
+Download **`hostline-setup.bat`** from [https://hostline.vercel.app/download](https://hostline.vercel.app/download) and run it — no manual repository download or ZIP extraction is required. It inspects prerequisites (`Windows 10/11`, `PowerShell`, `curl.exe`/`Invoke-WebRequest`, `Node.js >= 20`), offers `winget` installation only if Node.js is missing/incompatible, downloads and validates `https://github.com/s-inbarasan/Hostline/archive/refs/heads/main.zip`, extracts via `Expand-Archive` to `%LOCALAPPDATA%\Hostline\source` (backing up any existing installation and preserving configs/credentials/logs), runs `npm install`, discovers and executes actual verification scripts from `package.json`, logs redacted output to `%LOCALAPPDATA%\Hostline\logs`, and offers to launch Hostline only after required checks pass. See [INSTALLATION.md](INSTALLATION.md) for options and troubleshooting.
 
 ## Architecture
 
 - **`src/`** — React 19 + TypeScript + Tailwind CSS v4 frontend:
   - `/` Landing page
-  - `/download` Windows setup script download and installation lifecycle
+  - `/download` Windows bootstrapper download and installation lifecycle
   - `/docs` and `/docs/*` (`installation`, `security`, `architecture`, `integrations`, `configuration`, `troubleshooting`, `api`)
   - `/live` Real loopback-only console connecting directly to a running Hostline agent over authenticated HTTP & SSE (in-memory tokens only, zero mock fallback, active security policy summary, exact approval details, self-test vs external client verification status)
   - `/html-dev` Isolated interactive dashboard preview (including `/html-dev/mcp-connections`) using strictly sample data
@@ -21,7 +25,7 @@ Local-first Windows desktop orchestration connecting ChatGPT, Claude, Codex, Ant
   - `hostline-lifecycle.ps1` — Safe Windows PowerShell `start` / `stop` / `restart` / `status` / `install-startup` / `remove-startup` helper that verifies PID ownership before terminating anything.
 - **`tests/mcp-integration.test.mjs`** — 20 end-to-end and adversarial integration tests (auth, CSRF, Origin, self-test nonce spoofing, path traversal/ADS/UNC, symlink escape, TOCTOU symlink substitution during pending approval, exclusive atomic writes, rename, empty default exec allowlist, shell interpreter rejection, literal arg execution, output truncation, timeout process-tree kill, Streamable HTTP `406`/`200`/`202`/`-32700`/`404`, persistent rotation/revocation/expiry across restarts, and plaintext secret leakage checks).
 - **`.github/workflows/ci.yml`** — CI matrix running typecheck, build, `npm run test:mcp`, `.bat` CRLF/label checks, and dependency audit on both `ubuntu-latest` and `windows-latest`.
-- **`public/installers/`** — Downloadable `hostline-setup.bat` (`v0.5.0`) and `hostline-uninstall.bat` (`v0.5.0`) with strict CRLF line endings.
+- **`public/installers/`** — Self-contained `hostline-setup.bat` (`v0.5.0`) and compatible `hostline-uninstall.bat` (`v0.5.0`) with strict CRLF line endings.
 
 ## Central Branding
 
