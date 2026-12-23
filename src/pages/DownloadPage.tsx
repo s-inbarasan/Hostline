@@ -52,7 +52,7 @@ const SAMPLE_DISCOVERY_LOG = `  +-----------------------------------------------
 
   [4/7] Checking loopback binding (127.0.0.1:48721)
   ----------------------------------------------------------------------
-    [OK] Port 48721 on 127.0.0.1 is free and available.
+    [OK] No listener currently owns TCP port 48721.
 
   [5/7] Review planned changes before continuing
   ----------------------------------------------------------------------
@@ -233,11 +233,12 @@ export function DownloadPage() {
         <div className="mx-auto grid max-w-6xl gap-8 px-6 md:grid-cols-2">
           <div>
             <h2 className="font-display text-lg font-semibold text-ink">
-              Inspect checksum before running
+              Compute the file fingerprint
             </h2>
             <p className="mt-2 text-sm text-ink-muted">
-              Confirm the SHA-256 hash matches the signed release manifest before executing any
-              installer artifact.
+              This command computes a local fingerprint only. It does not authenticate the file. The preview
+              bootstrapper has no published signature or trusted checksum; only run a copy obtained
+              directly from the Hostline repository after reviewing its contents.
             </p>
             <CodeBlock
               className="mt-4"
