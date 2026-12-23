@@ -32,7 +32,7 @@ export class HostlineAgentClient {
 
   constructor(config: HostlineAgentConfig) {
     const parsed = new URL(config.baseUrl);
-    const loopbackHosts = ['127.0.0.1', 'localhost', '::1', '[::1]'];
+    const loopbackHosts = ['127.0.0.1', '::1', '[::1]'];
     if (
       !['http:', 'https:'].includes(parsed.protocol) ||
       !loopbackHosts.includes(parsed.hostname) ||
@@ -69,7 +69,7 @@ export class HostlineAgentClient {
         ...init,
         headers,
         signal: controller.signal,
-        credentials: 'same-origin',
+        credentials: 'omit',
       });
 
       const body = (await response.json()) as ResultEnvelope<T>;
