@@ -34,7 +34,6 @@ set "HL_CONFIG_FILE=%LOCALAPPDATA%\Hostline\config\agent.json"
 set "HL_LOG_DIR=%LOCALAPPDATA%\Hostline\logs"
 set "HL_BACKUP_DIR=%LOCALAPPDATA%\Hostline\backups"
 set "HL_SHORTCUT=%USERPROFILE%\Desktop\Hostline.lnk"
-set "HL_RELEASE_BASE=https://releases.hostline.dev/v0.4.2-preview"
 
 :: --- Parse optional command-line arguments ---
 :parse_args
@@ -98,13 +97,21 @@ echo.
 :: ============================================================================
 echo   [1/7] Operating system and architecture
 echo   ----------------------------------------------------------------------
-set "HL_OS_CAPTION=Microsoft Windows"
+set "HL_OS_CAPTION=unknown"
 set "HL_OS_BUILD=unknown"
-for /f "usebackq delims=" %%a in (`powershell -NoProfile -Command "try { $os = Get-CimInstance Win32_OperatingSystem; Write-Output ($os.Caption + '|' + $os.BuildNumber) } catch { '' }" 2^>nul`) do (
-    for /f "tokens=1,2 delims=|" %%x in ("%%a") do (
-        if not "%%x"=="" set "HL_OS_CAPTION=%%x"
-        if not "%%y"=="" set "HL_OS_BUILD=%%y"
-    )
+set "HL_OS_SUPPORTED=0"
+for /f "usebackq tokens=1,2,3 delims=|" %%a in (`powershell -NoProfile -Command "try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $b = [int]$os.BuildNumber; $c = [string]$os.Caption; $ok = (($c -match 'Windows 10' -and $b -ge 19045) -or ($c -match 'Windows 11' -and $b -ge 22000)); Write-Output ($c + '|' + $b + '|' + [int]$ok) } catch { exit 1 }" 2^>nul`) do (
+    set "HL_OS_CAPTION=%%a"
+    set "HL_OS_BUILD=%%b"
+    set "HL_OS_SUPPORTED=%%c"
+)
+if not "%HL_OS_SUPPORTED%"=="1" (
+    echo     [ERROR] Hostline preview requires Windows 10 22H2 (build 19045+) or Windows 11.
+    echo             Detected: %HL_OS_CAPTION% (Build %HL_OS_BUILD%).
+    echo             OS detection failed or this Windows version is unsupported.
+    echo.
+    pause
+    exit /b 1
 )
 
 if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
@@ -124,7 +131,12 @@ if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
 )
 
 set "HL_ELEV=Standard user (recommended)"
-net session >nul 2>&1 && set "HL_ELEV=Administrator (elevated)"
+net session >nul 2>&1 && set "HL_ELEV=Administrator (elevated; not required)"
+if not defined LOCALAPPDATA (
+    echo     [ERROR] LOCALAPPDATA is not defined. Cannot determine a safe per-user install path.
+    pause
+    exit /b 1
+)
 
 echo     System       : %HL_OS_CAPTION% (Build %HL_OS_BUILD%)
 echo     Architecture : %HL_ARCH%
@@ -269,11 +281,19 @@ for %%d in ("%HL_INSTALL_DIR%" "%HL_BIN_DIR%" "%HL_CONFIG_DIR%" "%HL_LOG_DIR%" "
 )
 
 if not exist "%HL_CONFIG_FILE%" (
-    powershell -NoProfile -Command "$cfg = [ordered]@{ bindHost = '%HL_HOST%'; port = [int]%HL_PORT%; tlsMode = 'loopback-http'; requireOriginMatch = $true; requireCsrfHeader = $true; remoteTunnel = @{ enabled = $false; provider = 'none' }; execution = @{ defaultTimeoutMs = 30000; maxRequestBodyBytes = 2097152; confirmOnDelete = $true; confirmOnProcessTerminate = $true }; allowedRoots = @() }; $json = $cfg | ConvertTo-Json -Depth 5; [System.IO.File]::WriteAllText('%HL_CONFIG_FILE%', $json + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding $false))" 2>nul
+    powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $cfg = [ordered]@{ schemaVersion = 1; bindHost = $env:HL_HOST; port = [int]$env:HL_PORT; tlsMode = 'loopback-http'; requireOriginMatch = $true; requireCsrfHeader = $true; remoteTunnel = @{ enabled = $false; provider = 'none' }; execution = @{ defaultTimeoutMs = 30000; maxRequestBodyBytes = 2097152; confirmOnDelete = $true; confirmOnProcessTerminate = $true }; allowedRoots = @() }; $json = $cfg | ConvertTo-Json -Depth 5; $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($json + [Environment]::NewLine); $stream = [System.IO.File]::Open($env:HL_CONFIG_FILE, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None); try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }" >nul 2>&1
+    if errorlevel 1 (
+        echo     [ERROR] Could not create starter config safely. No existing config was overwritten.
+        echo             Directories may have been created; inspect %HL_INSTALL_DIR% before retrying.
+        pause
+        exit /b 1
+    )
     if exist "%HL_CONFIG_FILE%" (
         echo     Created  : %HL_CONFIG_FILE%
     ) else (
-        echo     [WARN] Could not write starter config automatically.
+        echo     [ERROR] Configuration file verification failed.
+        pause
+        exit /b 1
     )
 ) else (
     echo     Kept     : %HL_CONFIG_FILE%
@@ -298,41 +318,24 @@ echo.
 :: ============================================================================
 :: [7/7] Optional Desktop Shortcut
 :: ============================================================================
-echo   [7/7] Optional Desktop shortcut
+echo   [7/7] Native agent availability
 echo   ----------------------------------------------------------------------
-:confirm_shortcut
-set "HL_MK_SHORTCUT="
-set /p "HL_MK_SHORTCUT=  Create a Desktop shortcut to http://%HL_HOST%:%HL_PORT%? [yes/no]: "
-if /i "!HL_MK_SHORTCUT!"=="yes" goto :create_shortcut
-if /i "!HL_MK_SHORTCUT!"=="y" goto :create_shortcut
-if /i "!HL_MK_SHORTCUT!"=="no" (
-    echo     Skipped Desktop shortcut.
-    goto :finish
-)
-if /i "!HL_MK_SHORTCUT!"=="n" (
-    echo     Skipped Desktop shortcut.
-    goto :finish
-)
-echo     Please type "yes" or "no".
-goto :confirm_shortcut
-
-:create_shortcut
-powershell -NoProfile -Command "try { $ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%HL_SHORTCUT%'); $s.TargetPath = 'http://%HL_HOST%:%HL_PORT%'; $s.Description = 'Hostline Local Dashboard'; if (Test-Path '%HL_INSTALL_DIR%\hostline.ico') { $s.IconLocation = '%HL_INSTALL_DIR%\hostline.ico' }; $s.Save(); exit 0 } catch { exit 1 }" 2>nul
-if errorlevel 1 (
-    echo     [WARN] Unable to create Desktop shortcut automatically.
-) else (
-    echo     Created  : %HL_SHORTCUT%
-)
+echo     [INFO] This is a discovery/setup preview only.
+echo     No native agent binary is published or installed by this script.
+echo     No dashboard server is started and no Desktop shortcut is created.
+echo     The URL below remains unavailable until a signed agent release
+echo     is installed and its health endpoint passes verification.
 
 :finish
 echo.
 echo   +--------------------------------------------------------------------+
-echo   ^|  Setup Complete                                                    ^|
+echo   ^|  Preview Workspace Prepared                                       ^|
 echo   +--------------------------------------------------------------------+
 echo     Workspace : %HL_INSTALL_DIR%
 echo     Config    : %HL_CONFIG_FILE%
-echo     Endpoint  : http://%HL_HOST%:%HL_PORT% (loopback-only)
-echo     Uninstall : Run hostline-uninstall.bat to remove Hostline cleanly
+echo     Agent     : NOT INSTALLED
+echo     Dashboard : NOT RUNNING
+echo     Uninstall : Run hostline-uninstall.bat to remove preview files
 echo.
 pause
 endlocal
@@ -372,9 +375,8 @@ exit /b 0
 
 :validate_port
 set "P_RAW=%~1"
-if "%P_RAW%"=="" exit /b 1
-for /f "delims=0123456789" %%x in ("%P_RAW%") do exit /b 1
-set /a "P_NUM=%P_RAW%" 2>nul
-if %P_NUM% LSS 1024 exit /b 1
-if %P_NUM% GTR 65535 exit /b 1
+if not defined P_RAW exit /b 1
+powershell -NoProfile -Command "$p=0; if (($env:P_RAW -cmatch '^[0-9]{1,5}
+) -and [int]::TryParse($env:P_RAW,[ref]$p) -and $p -ge 1024 -and $p -le 65535) { exit 0 } else { exit 1 }" >nul 2>&1
+if errorlevel 1 exit /b 1
 exit /b 0
