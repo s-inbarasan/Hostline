@@ -7,8 +7,8 @@ import { formatBytes, formatRelativeTime } from '../../../utils/format';
 import { ConfirmDialog } from '../../../components/ConfirmDialog';
 
 function isPathWithinRoot(candidate: string, root: string) {
-  const normalizedCandidate = candidate.replace(/\//g, '\\\\').replace(/\\+$/, '').toLowerCase();
-  const normalizedRoot = root.replace(/\//g, '\\\\').replace(/\\+$/, '').toLowerCase();
+  const normalizedCandidate = candidate.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const normalizedRoot = root.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
   return normalizedCandidate === normalizedRoot || normalizedCandidate.startsWith(`${normalizedRoot}\\`);
 }
 
