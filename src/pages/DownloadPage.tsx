@@ -195,10 +195,10 @@ export function DownloadPage() {
       <section className="border-b border-line py-16">
         <div className="mx-auto max-w-6xl px-6">
           <h2 className="font-display text-xl font-semibold text-ink sm:text-2xl">
-            Complete 14-step installation lifecycle
+            Planned 14-step installation lifecycle
           </h2>
           <p className="mt-2 max-w-2xl text-sm text-ink-muted">
-            Every step that modifies disk state or creates a shortcut requires explicit consent.
+            The preview asks before preparing its workspace. Native release steps remain planned and are not active in this build.
           </p>
 
           <div className="mt-8 overflow-x-auto rounded-lg border border-line">
