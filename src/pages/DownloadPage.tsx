@@ -10,7 +10,7 @@ const LIFECYCLE_STAGES = [
   { step: '02', stage: 'Inspect Windows & arch', detail: 'Reads OS build and validates x64 or arm64 architecture.', mode: 'Included' },
   { step: '03', stage: 'Enumerate disk metadata', detail: 'Lists drive letters, filesystems, and free space (no file crawl).', mode: 'Included' },
   { step: '04', stage: 'Detect runtimes & Chrome', detail: 'Checks Node.js, Git, PowerShell 7, winget, and Google Chrome.', mode: 'Included' },
-  { step: '05', stage: 'Check port conflicts', detail: `Probes ${BRAND.loopbackHost}:${BRAND.defaultPort} without stopping existing PIDs.`, mode: 'Included' },
+  { step: '05', stage: 'Check port conflicts', detail: `Checks whether TCP port ${BRAND.defaultPort} is occupied by any listener; never stops an existing PID.`, mode: 'Included' },
   { step: '06', stage: 'Display discovery results', detail: 'Prints every detected dependency, volume, and port status.', mode: 'Included' },
   { step: '07', stage: 'Explain planned changes', detail: 'Lists exact directory paths, binding address, and zero-crawl scope.', mode: 'Included' },
   { step: '08', stage: 'Explicit confirmation', detail: 'Exits cleanly with zero changes unless user types "yes".', mode: 'Included' },
@@ -19,7 +19,7 @@ const LIFECYCLE_STAGES = [
   { step: '11', stage: 'Configure vault & roots', detail: 'Generates DPAPI-sealed tokens and empty directory allowlist.', mode: 'Native release' },
   { step: '12', stage: 'Start & verify health', detail: 'Launches agent on loopback and polls /api/v1/health.', mode: 'Native release' },
   { step: '13', stage: 'Open Chrome dashboard', detail: `Opens http://${BRAND.loopbackHost}:${BRAND.defaultPort} in Chrome.`, mode: 'Native release' },
-  { step: '14', stage: 'Optional Desktop shortcut', detail: 'Creates shortcut with hostline.ico only after user prompt.', mode: 'Included' },
+  { step: '14', stage: 'Optional Desktop shortcut', detail: 'Creates a shortcut only after a native agent is installed and its health check succeeds.', mode: 'Native release' },
 ];
 
 const SAMPLE_DISCOVERY_LOG = `  +--------------------------------------------------------------------+
