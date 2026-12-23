@@ -178,7 +178,7 @@ echo.
 :: ============================================================================
 :: [4/7] Loopback Port Availability Check
 :: ============================================================================
-echo   [4/7] Checking loopback binding (%HL_HOST%:%HL_PORT%)
+echo   [4/7] Checking TCP port ownership (%HL_PORT%)
 echo   ----------------------------------------------------------------------
 :check_port_loop
 set "HL_PORT_PID="
@@ -189,7 +189,7 @@ for /f "tokens=5" %%p in ('netstat -ano 2^>nul ^| findstr /R /C:":%HL_PORT% " ^|
 if defined HL_PORT_PID (
     set "HL_PORT_PROC=unknown process"
     for /f "tokens=1 delims=," %%n in ('tasklist /FI "PID eq %HL_PORT_PID%" /FO CSV /NH 2^>nul') do set "HL_PORT_PROC=%%~n"
-    echo     [WARN] Port %HL_PORT% is already in use by !HL_PORT_PROC! (PID %HL_PORT_PID%^).
+    echo     [WARN] TCP port %HL_PORT% is already in use by !HL_PORT_PROC! (PID %HL_PORT_PID%^).
     echo            Hostline will NEVER terminate an existing process.
     if "%HL_DISCOVER_ONLY%"=="1" (
         echo.
@@ -214,7 +214,7 @@ if defined HL_PORT_PID (
     set "HL_PORT=!HL_NEW_PORT!"
     goto :check_port_loop
 )
-echo     [OK] Port %HL_PORT% on %HL_HOST% is free and available.
+echo     [OK] No current listener was found on TCP port %HL_PORT%.
 echo.
 
 if "%HL_DISCOVER_ONLY%"=="1" goto :discover_exit
@@ -241,11 +241,11 @@ if exist "%HL_CONFIG_FILE%" (
 echo.
 echo     Directories to prepare : %HL_INSTALL_DIR%
 echo                              (bin, config, logs, backups^)
-echo     Local dashboard URL    : http://%HL_HOST%:%HL_PORT%
+echo     Planned agent URL       : http://%HL_HOST%:%HL_PORT% (not active in preview)
 echo     Network binding        : Loopback only (127.0.0.1^)
 echo     Remote tunnel          : DISABLED by default
 echo     Initial allowed roots  : NONE (0 directories exposed^)
-echo     Secret storage         : Windows DPAPI (CurrentUser scope^)
+echo     Secret storage         : Not provisioned in this preview
 echo     Existing services      : Left completely untouched
 echo     Personal files scanned : NONE
 echo.
