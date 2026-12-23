@@ -2,7 +2,7 @@
 
 ## Preview Status
 
-The downloadable `hostline-setup.bat` file provided by `/download` is a **discovery-first preview bootstrapper**. It inspects OS metadata, volume capacities, installed runtimes, and port availability on `127.0.0.1:48721`, asks for explicit confirmation, and prepares `%LOCALAPPDATA%\Hostline`. It does not download or execute unsigned binaries, does not crawl personal files, and does not stop unrelated Windows services.
+The downloadable `hostline-setup.bat` file provided by `/download` is a **discovery-first preview bootstrapper**. It inspects OS metadata, volume capacities, installed runtimes, and TCP port ownership, asks for explicit confirmation, and prepares `%LOCALAPPDATA%\Hostline`. It does not download or execute any native agent binaries, does not crawl personal files, and does not stop unrelated Windows services.
 
 ## Intended Native Lifecycle
 
