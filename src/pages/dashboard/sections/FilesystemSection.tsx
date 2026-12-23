@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { FormEvent } from 'react';
 import { ArrowUp, File, Folder, Plus, Search, Trash2 } from 'lucide-react';
 import { usePreview } from '../../../services/PreviewContext';
 import { PREVIEW_FILE_CONTENTS, PREVIEW_FILES } from '../../../data/previewData';
@@ -27,7 +28,7 @@ export function FilesystemSection() {
     return parts.slice(0, -1).join('\\');
   })();
 
-  const handleAddRoot = (e: React.FormEvent) => {
+  const handleAddRoot = (e: FormEvent) => {
     e.preventDefault();
     if (!newPath.trim()) return;
     addRoot(newPath, newLabel, newAccess);
