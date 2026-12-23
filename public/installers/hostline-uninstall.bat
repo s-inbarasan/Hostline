@@ -30,7 +30,7 @@ echo       are stopped or modified.
 echo.
 
 :: Validate the target path before asking for destructive confirmation.
-powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $target=[IO.Path]::GetFullPath($env:HL_INSTALL_DIR).TrimEnd('\'); $expected=[IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Hostline')).TrimEnd('\'); if (-not [string]::Equals($target,$expected,[StringComparison]::OrdinalIgnoreCase)) { exit 10 }; if (Test-Path -LiteralPath $target) { $item=Get-Item -LiteralPath $target -Force; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 11 } }; exit 0" >nul 2>&1
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $baseItem=Get-Item -LiteralPath $env:LOCALAPPDATA -Force; if (($baseItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 12 }; $target=[IO.Path]::GetFullPath($env:HL_INSTALL_DIR).TrimEnd('\'); $expected=[IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Hostline')).TrimEnd('\'); if (-not [string]::Equals($target,$expected,[StringComparison]::OrdinalIgnoreCase)) { exit 10 }; if (Test-Path -LiteralPath $target) { $item=Get-Item -LiteralPath $target -Force; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 11 } }; exit 0" >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] Install path validation failed or the target is a reparse point.
     echo         Nothing was removed. Inspect the path manually before retrying.
