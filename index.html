@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hostline — Local-First Windows Desktop Orchestration</title>
+    <meta
+      name="description"
+      content="Connect ChatGPT, Claude, Codex, Gemini, and MCP-compatible AI clients to a Windows workstation through a scoped, loopback-only local agent."
+    />
+    <meta property="og:title" content="Hostline — Local-First Windows Desktop Orchestration" />
+    <meta
+      property="og:description"
+      content="Connect ChatGPT, Claude, Codex, Gemini, and MCP-compatible AI clients to a Windows workstation through a scoped, loopback-only local agent."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="/src/assets/images/hostline_social_preview_1798027305873.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Hostline — Local-First Windows Desktop Orchestration" />
+    <meta
+      name="twitter:description"
+      content="Local-first Windows desktop orchestration for AI clients via MCP."
+    />
+    <meta name="twitter:image" content="/src/assets/images/hostline_social_preview_1798027305873.jpg" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="alternate icon" href="/hostline.ico" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Public+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('hostline-theme');
+          var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = saved === 'dark' || ((!saved || saved === 'system') && prefersDark);
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-canvas text-ink antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,167 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "Public Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-canvas: var(--hl-canvas);
+  --color-surface: var(--hl-surface);
+  --color-surface-subtle: var(--hl-surface-subtle);
+  --color-ink: var(--hl-ink);
+  --color-ink-muted: var(--hl-ink-muted);
+  --color-ink-subtle: var(--hl-ink-subtle);
+  --color-line: var(--hl-line);
+  --color-line-strong: var(--hl-line-strong);
+  --color-accent: var(--hl-accent);
+  --color-accent-hover: var(--hl-accent-hover);
+  --color-accent-soft: var(--hl-accent-soft);
+  --color-status-ok: var(--hl-ok);
+  --color-status-warn: var(--hl-warn);
+  --color-status-err: var(--hl-err);
+}
+
+:root {
+  color-scheme: light;
+  --hl-canvas: #ffffff;
+  --hl-surface: #f7f8fa;
+  --hl-surface-subtle: #eff1f5;
+  --hl-ink: #0f1115;
+  --hl-ink-muted: #4b5260;
+  --hl-ink-subtle: #6b7280;
+  --hl-line: #e4e7ec;
+  --hl-line-strong: #cdd3dc;
+  --hl-accent: #1d4ed8;
+  --hl-accent-hover: #1e40af;
+  --hl-accent-soft: #eff6ff;
+  --hl-ok: #15803d;
+  --hl-warn: #b45309;
+  --hl-err: #b91c1c;
+  --hl-scroll-track: transparent;
+  --hl-scroll-thumb: #c8ced8;
+  --hl-scroll-thumb-hover: #9aa3b2;
+}
+
+.dark {
+  color-scheme: dark;
+  --hl-canvas: #0b0c0e;
+  --hl-surface: #121418;
+  --hl-surface-subtle: #191c22;
+  --hl-ink: #f3f4f6;
+  --hl-ink-muted: #a1a8b5;
+  --hl-ink-subtle: #7c8494;
+  --hl-line: #22262e;
+  --hl-line-strong: #323844;
+  --hl-accent: #3b82f6;
+  --hl-accent-hover: #60a5fa;
+  --hl-accent-soft: #131f33;
+  --hl-ok: #22c55e;
+  --hl-warn: #f59e0b;
+  --hl-err: #ef4444;
+  --hl-scroll-track: transparent;
+  --hl-scroll-thumb: #2b313c;
+  --hl-scroll-thumb-hover: #454d5d;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--hl-canvas);
+    color: var(--hl-ink);
+    scroll-behavior: smooth;
+    scrollbar-width: thin;
+    scrollbar-color: var(--hl-scroll-thumb) var(--hl-scroll-track);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--hl-scroll-thumb) var(--hl-scroll-track);
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: var(--hl-scroll-track);
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--hl-scroll-thumb);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+    transition: background-color 150ms ease;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--hl-scroll-thumb-hover);
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+
+  button, a, input, select, textarea {
+    outline-color: var(--hl-accent);
+  }
+
+  code, pre, .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Compact custom scrollbars for dense tables, sidebars, and code blocks */
+.hl-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--hl-scroll-thumb) transparent;
+}
+.hl-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.hl-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.hl-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--hl-scroll-thumb);
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background-clip: content-box;
+}
+.hl-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--hl-scroll-thumb-hover);
+}
+
+/* Dark console scrollbar for terminal & log viewers regardless of outer page theme */
+.hl-scroll-dark {
+  scrollbar-width: thin;
+  scrollbar-color: #323844 transparent;
+}
+.hl-scroll-dark::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+.hl-scroll-dark::-webkit-scrollbar-track {
+  background: transparent;
+}
+.hl-scroll-dark::-webkit-scrollbar-thumb {
+  background-color: #323844;
+  border-radius: 9999px;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+.hl-scroll-dark::-webkit-scrollbar-thumb:hover {
+  background-color: #4b5563;
+}

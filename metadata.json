@@ -1,0 +1,6 @@
+{
+  "name": "Hostline",
+  "description": "Local-first Windows desktop orchestration platform connecting ChatGPT, Claude, Codex, Gemini, and MCP clients through a secure localhost agent.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

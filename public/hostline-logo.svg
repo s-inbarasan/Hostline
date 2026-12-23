@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 48" fill="none">
+  <rect x="0" y="4" width="40" height="40" rx="9" fill="#181B20"/>
+  <path d="M10 12.5H15V15H12.5V33H15V35.5H10V12.5Z" fill="#3B82F6"/>
+  <rect x="17.5" y="16" width="13.5" height="3.2" fill="#F3F4F6"/>
+  <rect x="17.5" y="24.8" width="13.5" height="3.2" fill="#F3F4F6"/>
+  <text x="52" y="31" fill="#0F1115" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="22" font-weight="700" letter-spacing="-0.03em">Hostline</text>
+</svg>

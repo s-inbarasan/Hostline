@@ -1,0 +1,69 @@
+/**
+ * Shared RPC/HTTP envelope, request correlation, and structured error contracts
+ * for communication between the Hostline web dashboard and the native Windows agent.
+ */
+
+export type ErrorCode =
+  | 'AUTH_REQUIRED'
+  | 'AUTH_REVOKED'
+  | 'CSRF_INVALID'
+  | 'ORIGIN_REJECTED'
+  | 'PERMISSION_DENIED'
+  | 'PATH_OUTSIDE_ALLOWLIST'
+  | 'COMMAND_POLICY_BLOCKED'
+  | 'CONFIRMATION_REQUIRED'
+  | 'CLIENT_QUEUE_FULL'
+  | 'SESSION_NOT_FOUND'
+  | 'PROCESS_NOT_FOUND'
+  | 'TIMEOUT'
+  | 'CONFLICT'
+  | 'INTERNAL_ERROR'
+  | 'AGENT_OFFLINE';
+
+export interface StructuredError {
+  code: ErrorCode;
+  message: string;
+  requestId: string;
+  retryable: boolean;
+  details?: Record<string, unknown>;
+}
+
+export interface ApiResponse<T> {
+  ok: true;
+  requestId: string;
+  timestamp: string;
+  data: T;
+}
+
+export interface ApiErrorResponse {
+  ok: false;
+  requestId: string;
+  timestamp: string;
+  error: StructuredError;
+}
+
+export type ResultEnvelope<T> = ApiResponse<T> | ApiErrorResponse;
+
+export type ConnectionState = 'online' | 'offline' | 'reconnecting' | 'error';
+
+export type AgentEventType =
+  | 'health.tick'
+  | 'process.updated'
+  | 'terminal.output'
+  | 'terminal.exit'
+  | 'mcp.tool_call.started'
+  | 'mcp.tool_call.completed'
+  | 'mcp.tool_call.cancelled'
+  | 'client.connected'
+  | 'client.disconnected'
+  | 'audit.appended'
+  | 'network.changed';
+
+export interface AgentEvent<TPayload = unknown> {
+  eventId: string;
+  type: AgentEventType;
+  timestamp: string;
+  clientId?: string;
+  sessionId?: string;
+  payload: TPayload;
+}
