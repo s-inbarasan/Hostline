@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, Download, FileCode, HardDrive, Info, Terminal } from 'lucide-react';
+import { AlertCircle, Check, FileCode, HardDrive, Info, Loader2, Terminal } from 'lucide-react';
 import { BRAND } from '../config/brand';
 import { ServiceIcon } from '../components/ServiceIcon';
 import { CodeBlock } from '../components/CodeBlock';
@@ -40,15 +40,15 @@ const SAMPLE_DISCOVERY_LOG = `  +-----------------------------------------------
     C:  Windows OS        NTFS      931.5 GB total    546.9 GB free
     D:  Workspaces        NTFS     1863.0 GB total   1030.3 GB free
 
-  [3/7] Detected developer tools and browser
+  [3/7] Dependency inspection and version checks
   ----------------------------------------------------------------------
-    Node.js        : FOUND     v22.12.0
-    Git            : FOUND     git version 2.47.1.windows.1
-    PowerShell 7   : FOUND     PowerShell 7.4.6
-    winget         : FOUND     v1.9.25200
-    VS Code        : FOUND     1.96.2
-    Docker         : FOUND     Docker version 27.4.0
-    Google Chrome  : FOUND     C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe
+    Node.js        : OK            22.12.0 (satisfies >= 20.0.0)
+    winget         : OK            1.9.25200
+    Git            : OK            2.47.1
+    PowerShell 7   : OK            7.4.6
+    VS Code        : OK            1.96.2
+    Docker         : OPTIONAL      (not installed)
+    Google Chrome  : OK            C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe
 
   [4/7] Checking TCP port ownership (48721)
   ----------------------------------------------------------------------
@@ -66,11 +66,41 @@ const SAMPLE_DISCOVERY_LOG = `  +-----------------------------------------------
   Proceed with Hostline directory setup? [yes/no]: _`;
 
 export function DownloadPage() {
+  const [downloadState, setDownloadState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [downloadedFile, setDownloadedFile] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
-  const handleDownloadNote = (name: string) => {
-    setDownloadedFile(name);
-    window.setTimeout(() => setDownloadedFile(null), 4000);
+  const triggerDownload = async (url: string, filename: string) => {
+    setDownloadState('loading');
+    setDownloadError(null);
+    setDownloadedFile(filename);
+    try {
+      const response = await fetch(url, { cache: 'no-store' });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} while downloading ${filename}.`);
+      }
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      setDownloadState('done');
+      window.setTimeout(() => {
+        setDownloadState('idle');
+        setDownloadedFile(null);
+      }, 4500);
+    } catch (err) {
+      setDownloadState('error');
+      setDownloadError(
+        err instanceof Error
+          ? `${err.message} Please check your connection and try again.`
+          : `Could not download ${filename}. Please retry.`
+      );
+    }
   };
 
   return (
@@ -93,39 +123,61 @@ export function DownloadPage() {
             </p>
 
             <div className="mt-7 flex flex-col gap-2.5 sm:mt-8 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
-              <a
-                href={BRAND.installerPath}
-                download={BRAND.installerFilename}
-                onClick={() => handleDownloadNote(BRAND.installerFilename)}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-accent px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-accent-hover whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
+              <button
+                type="button"
+                disabled={downloadState === 'loading'}
+                onClick={() => void triggerDownload(BRAND.installerPath, BRAND.installerFilename)}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-transparent bg-ink px-5 py-2.5 text-sm font-medium text-canvas shadow-sm transition-all duration-150 hover:opacity-90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong disabled:opacity-70 whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto dark:border-line-strong dark:bg-surface-subtle dark:text-ink dark:hover:bg-[#232730]"
               >
-                <Download className="h-4 w-4" strokeWidth={1.75} />
-                <span>Download {BRAND.installerFilename}</span>
-              </a>
-              <a
-                href={BRAND.uninstallerPath}
-                download={BRAND.uninstallerFilename}
-                onClick={() => handleDownloadNote(BRAND.uninstallerFilename)}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:bg-surface whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
+                {downloadState === 'loading' && downloadedFile === BRAND.installerFilename ? (
+                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                ) : (
+                  <ServiceIcon name="windows" size={16} />
+                )}
+                <span>
+                  {downloadState === 'loading' && downloadedFile === BRAND.installerFilename
+                    ? 'Preparing download...'
+                    : `Download ${BRAND.installerFilename}`}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={downloadState === 'loading'}
+                onClick={() => void triggerDownload(BRAND.uninstallerPath, BRAND.uninstallerFilename)}
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas px-4 py-2.5 text-sm font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface active:scale-[0.98] disabled:opacity-60 whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
               >
                 <FileCode className="h-4 w-4 text-ink-muted" strokeWidth={1.75} />
                 <span>Uninstaller script</span>
-              </a>
-              <a
-                href={BRAND.assets.windowsIco}
-                download="hostline.ico"
-                onClick={() => handleDownloadNote('hostline.ico')}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:bg-surface whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
+              </button>
+              <button
+                type="button"
+                disabled={downloadState === 'loading'}
+                onClick={() => void triggerDownload(BRAND.assets.windowsIco, 'hostline.ico')}
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas px-4 py-2.5 text-sm font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface active:scale-[0.98] disabled:opacity-60 whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
               >
                 <HardDrive className="h-4 w-4 text-ink-muted" strokeWidth={1.75} />
                 <span>Windows ICO</span>
-              </a>
+              </button>
+              <Link
+                to="/live"
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas px-4 py-2.5 text-sm font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface active:scale-[0.98] whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
+              >
+                <Terminal className="h-4 w-4 text-ink-muted" strokeWidth={1.75} />
+                <span>Live agent console</span>
+              </Link>
             </div>
 
-            {downloadedFile && (
-              <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-status-ok">
+            {downloadState === 'done' && downloadedFile && (
+              <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-status-ok" role="status">
                 <Check className="h-3.5 w-3.5" strokeWidth={2} />
-                <span>Browser download initiated for {downloadedFile}.</span>
+                <span>Download started for {downloadedFile}.</span>
+              </p>
+            )}
+
+            {downloadState === 'error' && downloadError && (
+              <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-status-err" role="alert">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>{downloadError}</span>
               </p>
             )}
 

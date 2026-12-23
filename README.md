@@ -2,7 +2,10 @@
 
 Local-first Windows desktop orchestration connecting ChatGPT, Claude, Codex, Gemini, and compatible MCP clients to a workstation through a scoped, loopback-only local agent.
 
-> **Implementation status:** This repository currently delivers the commercial web frontend, technical documentation, downloadable Windows `.bat` discovery bootstrapper template, typed backend protocol contracts (`/packages/protocol`), localhost adapter boundary (`/packages/agent-stub`), and an isolated `/html-dev` dashboard preview backed strictly by sample data. The native signed Windows agent binary, DPAPI secret vault, filesystem engine, PTY manager, and MCP transport runtime are specified by contract and are **not** bundled or claimed live in this web build.
+- **Official Website:** https://hostline.vercel.app/
+- **Repository:** https://github.com/s-inbarasan/Hostline
+
+> **Implementation status:** This repository delivers the Hostline web frontend, technical documentation, intelligent Windows `.bat` dependency checker & bootstrapper, runnable zero-dependency local Node.js MCP agent (`agent/hostline-agent.mjs`), live authenticated loopback console (`/live`), automated MCP integration tests (`npm run test:mcp`), typed protocol contracts (`/packages/protocol`), localhost HTTP/SSE adapter (`/packages/agent-stub`), and an isolated `/html-dev` sample dashboard preview. A signed standalone native Windows installer binary and OS DPAPI vault sealing are not yet published in this preview release.
 
 ## Architecture
 
@@ -10,10 +13,13 @@ Local-first Windows desktop orchestration connecting ChatGPT, Claude, Codex, Gem
   - `/` Landing page
   - `/download` Windows bootstrapper download and installation lifecycle
   - `/docs` and `/docs/*` (`installation`, `security`, `architecture`, `integrations`, `configuration`, `troubleshooting`, `api`)
-  - `/html-dev` Full 15-section interactive dashboard preview using isolated sample data
-- **`packages/protocol/`** — Framework-agnostic TypeScript interfaces for the future native Windows agent (request envelopes, system discovery, drives, filesystem, terminals, processes, MCP transport, multi-client sessions, permissions, audit log, network, tunnel, and installer lifecycle).
-- **`packages/agent-stub/`** — Authenticated localhost HTTP/SSE client contract designed for connecting the production dashboard to `http://127.0.0.1:48721`. Never imports mock data.
-- **`public/installers/`** — Downloadable `hostline-setup.bat` (discovery-first preview bootstrapper) and `hostline-uninstall.bat`.
+  - `/live` Real loopback-only console connecting to a running local Hostline agent over authenticated HTTP & SSE (in-memory tokens, zero mock fallback)
+  - `/html-dev` Isolated interactive dashboard preview (including `/html-dev/mcp-connections`) using strictly sample data
+- **`agent/`** — Zero-dependency Node.js local MCP agent (`hostline-agent.mjs`) implementing loopback HTTP/SSE, `POST /mcp` JSON-RPC 2.0 (`2025-11-05`), Hostline identity & icons, MCP resources/prompts/setup walkthrough card, allowlisted path confinement, approval-gated writes/deletes/command exec, and append-only `audit.jsonl`.
+- **`tests/`** — Real end-to-end integration test suite (`mcp-integration.test.mjs`) verifying auth, Origin/CSRF enforcement, MCP handshakes, tools, resources, path confinement, scope denial, SSE events, approval approve/deny/cancel flows, reconnect replay, and audit logging.
+- **`packages/protocol/`** — Framework-agnostic TypeScript interfaces shared by dashboard and agent.
+- **`packages/agent-stub/`** — Authenticated loopback HTTP/SSE client with strict origin checks and `Last-Event-ID` reconnection.
+- **`public/installers/`** — Downloadable `hostline-setup.bat` (intelligent dependency & version checker with permission-gated `winget` install of missing required dependencies, persistent install logs, reparse-point safety, and atomic `agent.json` creation) and `hostline-uninstall.bat`.
 
 ## Central Branding
 
@@ -26,6 +32,13 @@ npm install
 npm run dev
 ```
 
+Run the local MCP agent and integration tests:
+
+```bash
+npm run agent
+npm run test:mcp
+```
+
 Build and type-check:
 
 ```bash
@@ -35,4 +48,4 @@ npm run build
 
 ## Browser Lifecycle
 
-When served from localhost by the native Windows agent, closing the browser tab does **not** stop the background agent process. Stopping the agent is an explicit action inside the dashboard or Windows service controls. The `/html-dev` preview mirrors this model with `beforeunload` protection when simulated terminals or active runs are open.
+When connected to the local Hostline agent, closing the browser tab does **not** stop the background agent process. Stopping the agent is an explicit terminal or service control action. The `/html-dev` preview remains strictly isolated from your machine and never accesses host files, commands, or external AI services.

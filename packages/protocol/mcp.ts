@@ -48,10 +48,145 @@ export interface ToolCallRecord {
   toolName: string;
   category: McpToolDefinition['category'];
   argumentsSummary: string;
-  status: 'queued' | 'running' | 'completed' | 'denied' | 'cancelled' | 'error';
+  status: 'queued' | 'awaiting_approval' | 'running' | 'completed' | 'denied' | 'cancelled' | 'error';
   durationMs: number;
   exitCode?: number;
   errorMessage?: string;
+  approvalId?: string;
+}
+
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'cancelled';
+
+export interface ApprovalRequest {
+  approvalId: string;
+  requestId: string;
+  clientId: string;
+  clientName: string;
+  toolName: string;
+  category: McpToolDefinition['category'];
+  riskLevel: 'low' | 'medium' | 'high';
+  targetSummary: string;
+  reason: string;
+  requestedAt: string;
+  expiresAt: string;
+  status: ApprovalStatus;
+  decidedAt?: string;
+  decisionNote?: string;
+  decidedBy?: string;
+}
+
+export interface ApprovalDecision {
+  decision: 'approve' | 'deny';
+  note?: string;
+}
+
+export interface McpIconAsset {
+  src: string;
+  mimeType: string;
+  sizes?: string[];
+  theme?: 'light' | 'dark' | 'any';
+}
+
+export interface McpServerIdentity {
+  name: string;
+  title: string;
+  description: string;
+  version: string;
+  protocolVersion: string;
+  websiteUrl: string;
+  repositoryUrl: string;
+  mcpEndpoint: string;
+  loopbackOnly: boolean;
+  icons: McpIconAsset[];
+  capabilities: {
+    tools: boolean;
+    resources: boolean;
+    prompts: boolean;
+    mcpAppsUi: boolean;
+    streamingHttp: boolean;
+    sseEvents: boolean;
+  };
+  platformLimitations: Array<{
+    client: string;
+    supportsCustomIcons: boolean;
+    supportsMcpResources: boolean;
+    supportsInteractiveApps: boolean;
+    note: string;
+  }>;
+}
+
+export interface McpResourceDescriptor {
+  uri: string;
+  name: string;
+  title: string;
+  description: string;
+  mimeType: string;
+  interactiveWalkthrough?: boolean;
+}
+
+export interface McpResourceContent {
+  uri: string;
+  mimeType: string;
+  text: string;
+}
+
+export interface McpPromptDescriptor {
+  name: string;
+  title: string;
+  description: string;
+  arguments: Array<{ name: string; description: string; required?: boolean }>;
+}
+
+export interface McpConnectionTestResult {
+  clientId: string;
+  checkedAt: string;
+  reachable: boolean;
+  authValid: boolean;
+  handshakeOk: boolean;
+  protocolVersion: string | null;
+  serverName: string | null;
+  toolsDiscovered: string[];
+  resourcesDiscovered: string[];
+  latencyMs: number;
+  errorMessage?: string;
+}
+
+export interface OpenLocationRequest {
+  targetId:
+    | 'hostline-data'
+    | 'hostline-logs'
+    | 'hostline-config'
+    | 'claude-desktop-config'
+    | 'codex-config'
+    | 'antigravity-config'
+    | 'cursor-config';
+}
+
+export interface OpenLocationResult {
+  supported: boolean;
+  targetId: OpenLocationRequest['targetId'];
+  resolvedPath: string;
+  opened: boolean;
+  message: string;
+}
+
+export interface AgentLogEntry {
+  id: string;
+  timestamp: string;
+  level: 'INFO' | 'WARN' | 'ERROR';
+  component: string;
+  message: string;
+}
+
+export interface DependencyCheckItem {
+  id: string;
+  name: string;
+  required: boolean;
+  minVersion?: string;
+  detectedVersion: string | null;
+  status: 'ok' | 'missing' | 'incompatible' | 'optional_missing';
+  wingetId?: string;
+  notes?: string;
 }
 
 export interface SecurityPolicy {
@@ -67,6 +202,9 @@ export interface SecurityPolicy {
   confirmOnDelete: boolean;
   confirmOnProcessTerminate: boolean;
   confirmOnOutsideCwd: boolean;
+  confirmOnWrite?: boolean;
+  confirmOnExec?: boolean;
+  allowedRoots?: string[];
 }
 
 export interface AuditEntry {

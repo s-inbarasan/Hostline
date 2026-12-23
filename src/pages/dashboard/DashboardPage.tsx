@@ -7,6 +7,7 @@ import { SystemDiscoverySection } from './sections/SystemDiscoverySection';
 import { DrivesStorageSection } from './sections/DrivesStorageSection';
 import { FilesystemSection } from './sections/FilesystemSection';
 import { TerminalSection } from './sections/TerminalSection';
+import { McpConnectionsSection } from './sections/McpConnectionsSection';
 import { McpToolsSection } from './sections/McpToolsSection';
 import { ClientsSection } from './sections/ClientsSection';
 import { ProcessesSection } from './sections/ProcessesSection';
@@ -24,6 +25,7 @@ const SECTION_MAP: Record<string, ComponentType> = {
   storage: DrivesStorageSection,
   filesystem: FilesystemSection,
   terminals: TerminalSection,
+  'mcp-connections': McpConnectionsSection,
   tools: McpToolsSection,
   clients: ClientsSection,
   processes: ProcessesSection,

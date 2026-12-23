@@ -20,4 +20,4 @@ The `/html-dev` route never contacts host filesystems, executes OS commands, con
 
 ## Reporting Vulnerabilities
 
-Report suspected vulnerabilities to `security@hostline.dev`.
+Report suspected vulnerabilities through [GitHub Security Advisories](https://github.com/s-inbarasan/Hostline/security/advisories). For project documentation and current release status, visit https://hostline.vercel.app/.

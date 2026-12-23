@@ -97,10 +97,10 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onConfirm}
-            className={`min-h-[42px] w-full rounded-md px-4 py-2 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto ${
+            className={`min-h-[42px] w-full rounded-md px-4 py-2 text-xs font-medium transition-all duration-150 active:scale-[0.99] whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto ${
               destructive
-                ? 'bg-status-err hover:opacity-90'
-                : 'bg-accent hover:bg-accent-hover'
+                ? 'bg-status-err text-white hover:opacity-90'
+                : 'bg-accent text-canvas hover:bg-accent-hover'
             }`}
           >
             {confirmLabel}

@@ -37,8 +37,9 @@ export const DASHBOARD_NAV: DashboardNavItem[] = [
   { id: 'storage', label: 'Drives & storage', group: 'Monitor', icon: HardDrive },
   { id: 'filesystem', label: 'Filesystem explorer', group: 'Monitor', icon: FolderTree },
   { id: 'terminals', label: 'Terminal sessions', group: 'Orchestrate', icon: Terminal },
+  { id: 'mcp-connections', label: 'MCP connections', group: 'Orchestrate', icon: Plug },
   { id: 'tools', label: 'MCP tool registry', group: 'Orchestrate', icon: Wrench },
-  { id: 'clients', label: 'AI client connections', group: 'Orchestrate', icon: Plug },
+  { id: 'clients', label: 'AI client connections', group: 'Orchestrate', icon: Network },
   { id: 'processes', label: 'Process & PID manager', group: 'Orchestrate', icon: Activity },
   { id: 'activity', label: 'Tool-call activity', group: 'Orchestrate', icon: ScrollText },
   { id: 'security', label: 'Security & permissions', group: 'System', icon: Lock },
@@ -181,6 +182,12 @@ export function DashboardLayout({
           <p className="mt-1 font-mono text-[10px]">
             {BRAND.loopbackHost}:{BRAND.defaultPort} (mock)
           </p>
+          <Link
+            to="/live"
+            className="mt-2 inline-block font-medium text-ink hover:underline"
+          >
+            Connect live local agent →
+          </Link>
         </div>
       </aside>
 
@@ -258,7 +265,7 @@ export function DashboardLayout({
                 <button
                   type="button"
                   onClick={startSimulatedAgent}
-                  className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover whitespace-nowrap shrink-0"
+                  className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-canvas hover:bg-accent-hover whitespace-nowrap shrink-0"
                 >
                   Start simulated agent
                 </button>

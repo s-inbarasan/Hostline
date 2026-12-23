@@ -109,7 +109,7 @@ export function NetworkTunnelSection() {
           updateNetwork({
             tunnelEnabled: true,
             tunnelProvider: 'cloudflare-named',
-            tunnelEndpoint: 'https://ws04-preview.example.hostline.dev (simulated)',
+            tunnelEndpoint: 'https://ws04-preview.example.invalid (simulated)',
           });
           setConfirmEnable(false);
         }}

@@ -52,7 +52,7 @@ export function TerminalSection() {
           <button
             type="button"
             onClick={handleCreate}
-            className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-canvas hover:bg-accent-hover whitespace-nowrap shrink-0"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>New session</span>
@@ -137,7 +137,7 @@ export function TerminalSection() {
           <button
             type="button"
             onClick={handleCreate}
-            className="mt-4 rounded-md bg-accent px-4 py-2 text-xs font-medium text-white hover:bg-accent-hover"
+            className="mt-4 rounded-md bg-accent px-4 py-2 text-xs font-medium text-canvas hover:bg-accent-hover"
           >
             Create first session
           </button>

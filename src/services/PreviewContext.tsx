@@ -1,9 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type {
   AllowlistedRoot,
+  ApprovalRequest,
   AuditEntry,
   ClientConnection,
   ConnectionState,
+  McpConnectionTestResult,
   McpToolDefinition,
   NetworkStatus,
   PermissionMode,
@@ -87,6 +89,11 @@ interface PreviewContextValue {
   pushNotice: (tone: PreviewNotice['tone'], text: string) => void;
   configJson: string;
   saveConfigJson: (next: string) => { ok: boolean; error?: string };
+  approvals: ApprovalRequest[];
+  decideApproval: (approvalId: string, decision: 'approve' | 'deny', note?: string) => void;
+  simulateApprovalRequest: () => void;
+  connectionTests: Record<string, McpConnectionTestResult>;
+  testClientConnection: (clientId: string) => McpConnectionTestResult | null;
 }
 
 const PreviewContext = createContext<PreviewContextValue | null>(null);
@@ -113,6 +120,23 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
   const [audit, setAudit] = useState<AuditEntry[]>(PREVIEW_AUDIT);
   const [logs, setLogs] = useState<PreviewLogEntry[]>(PREVIEW_LOGS);
   const [notices, setNotices] = useState<PreviewNotice[]>([]);
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([
+    {
+      approvalId: 'appr-sim-01',
+      requestId: 'req-sim-8821',
+      clientId: 'cli-claude',
+      clientName: 'Claude Desktop',
+      toolName: 'fs.write_file',
+      category: 'filesystem',
+      riskLevel: 'high',
+      targetSummary: 'D:\\Projects\\ledger-api\\CHANGELOG.md (412 chars)',
+      reason: 'Preview sample: Claude Desktop requested permission to update CHANGELOG.md.',
+      requestedAt: new Date(Date.now() - 45000).toISOString(),
+      expiresAt: new Date(Date.now() + 240000).toISOString(),
+      status: 'pending',
+    },
+  ]);
+  const [connectionTests, setConnectionTests] = useState<Record<string, McpConnectionTestResult>>({});
   const [configJson, setConfigJson] = useState<string>(() =>
     JSON.stringify(
       {
@@ -601,6 +625,91 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
     [appendAudit, pushNotice]
   );
 
+  const decideApproval = useCallback(
+    (approvalId: string, decision: 'approve' | 'deny', note?: string) => {
+      setApprovals((prev) =>
+        prev.map((a) =>
+          a.approvalId === approvalId
+            ? {
+                ...a,
+                status: decision === 'approve' ? 'approved' : 'denied',
+                decidedAt: new Date().toISOString(),
+                decidedBy: 'preview-operator',
+                decisionNote: note || (decision === 'approve' ? 'Approved in preview sandbox.' : 'Denied in preview sandbox.'),
+              }
+            : a
+        )
+      );
+      appendAudit({
+        actor: 'preview-operator',
+        action: decision === 'approve' ? 'approval.approved' : 'approval.denied',
+        target: approvalId,
+        outcome: decision === 'approve' ? 'confirmed' : 'blocked',
+        requestId: `req_${randomHex(6)}`,
+        severity: decision === 'approve' ? 'warning' : 'info',
+      });
+      pushNotice(decision === 'approve' ? 'ok' : 'info', `Simulated approval ${approvalId} ${decision === 'approve' ? 'approved' : 'denied'}.`);
+    },
+    [appendAudit, pushNotice]
+  );
+
+  const simulateApprovalRequest = useCallback(() => {
+    const id = `appr-sim-${randomHex(3)}`;
+    const reqId = `req-sim-${randomHex(4)}`;
+    const sample: ApprovalRequest = {
+      approvalId: id,
+      requestId: reqId,
+      clientId: 'cli-antigravity',
+      clientName: 'Antigravity CLI',
+      toolName: 'term.exec',
+      category: 'terminal',
+      riskLevel: 'high',
+      targetSummary: 'git status (cwd: D:\\Projects\\desktop-agent)',
+      reason: 'Preview sample: Antigravity CLI requested approval to execute a read-only git status check.',
+      requestedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 180000).toISOString(),
+      status: 'pending',
+    };
+    setApprovals((prev) => [sample, ...prev]);
+    pushNotice('warn', 'Simulated approval prompt added to queue.');
+  }, [pushNotice]);
+
+  const testClientConnection = useCallback(
+    (clientId: string): McpConnectionTestResult | null => {
+      const cli = clients.find((c) => c.clientId === clientId);
+      if (!cli) return null;
+      const isRevoked = cli.status === 'revoked';
+      const result: McpConnectionTestResult = {
+        clientId,
+        checkedAt: new Date().toISOString(),
+        reachable: connectionState === 'online',
+        authValid: connectionState === 'online' && !isRevoked,
+        handshakeOk: connectionState === 'online' && !isRevoked,
+        protocolVersion: connectionState === 'online' && !isRevoked ? '2025-11-05' : null,
+        serverName: connectionState === 'online' && !isRevoked ? 'hostline-windows-agent' : null,
+        toolsDiscovered:
+          connectionState === 'online' && !isRevoked
+            ? tools.filter((t) => t.enabled && cli.allowedToolCategories.includes(t.category)).map((t) => t.name)
+            : [],
+        resourcesDiscovered:
+          connectionState === 'online' && !isRevoked
+            ? ['hostline://identity', 'hostline://setup/walkthrough', 'hostline://apps/setup-card', 'hostline://policy/summary']
+            : [],
+        latencyMs: connectionState === 'online' ? 4 : 0,
+        errorMessage:
+          connectionState !== 'online'
+            ? 'Simulated local agent is offline.'
+            : isRevoked
+              ? 'Client token is revoked. Rotate token before reconnecting.'
+              : undefined,
+      };
+      setConnectionTests((prev) => ({ ...prev, [clientId]: result }));
+      pushNotice(result.handshakeOk ? 'ok' : 'warn', result.handshakeOk ? `Preview test OK — ${result.toolsDiscovered.length} tools visible.` : result.errorMessage ?? 'Preview test failed.');
+      return result;
+    },
+    [clients, connectionState, pushNotice, tools]
+  );
+
   return (
     <PreviewContext.Provider
       value={{
@@ -645,6 +754,11 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         pushNotice,
         configJson,
         saveConfigJson,
+        approvals,
+        decideApproval,
+        simulateApprovalRequest,
+        connectionTests,
+        testClientConnection,
       }}
     >
       {children}

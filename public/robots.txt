@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /html-dev
+
+Sitemap: https://hostline.vercel.app/sitemap.xml

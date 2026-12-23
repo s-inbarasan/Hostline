@@ -8,9 +8,21 @@
 
 import type {
   AgentEvent,
+  AgentLogEntry,
+  ApprovalDecision,
+  ApprovalRequest,
+  AuditEntry,
   ClientConnection,
+  ClientVendor,
   DirectoryListingRequest,
   DirectoryListingResponse,
+  McpConnectionTestResult,
+  McpResourceContent,
+  McpResourceDescriptor,
+  McpServerIdentity,
+  McpToolDefinition,
+  OpenLocationRequest,
+  OpenLocationResult,
   ProcessEntry,
   ResultEnvelope,
   SecurityPolicy,
@@ -126,12 +138,99 @@ export class HostlineAgentClient {
     return this.request<ClientConnection[]>('/api/v1/mcp/clients');
   }
 
+  createClient(input: {
+    displayName: string;
+    vendor: ClientVendor;
+    iconSlug: string;
+    allowedToolCategories: McpToolDefinition['category'][];
+  }) {
+    return this.request<{ client: ClientConnection; issuedToken: string }>('/api/v1/mcp/clients', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateClientStatus(clientId: string, status: ClientConnection['status']) {
+    return this.request<ClientConnection>(`/api/v1/mcp/clients/${encodeURIComponent(clientId)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    });
+  }
+
+  rotateClientToken(clientId: string) {
+    return this.request<{ client: ClientConnection; issuedToken: string }>(
+      `/api/v1/mcp/clients/${encodeURIComponent(clientId)}/rotate-token`,
+      { method: 'POST' }
+    );
+  }
+
+  testClientConnection(clientId: string) {
+    return this.request<McpConnectionTestResult>(
+      `/api/v1/mcp/clients/${encodeURIComponent(clientId)}/test`,
+      { method: 'POST' }
+    );
+  }
+
+  listTools() {
+    return this.request<McpToolDefinition[]>('/api/v1/mcp/tools');
+  }
+
+  getServerIdentity() {
+    return this.request<McpServerIdentity>('/api/v1/mcp/identity');
+  }
+
+  listMcpResources() {
+    return this.request<McpResourceDescriptor[]>('/api/v1/mcp/resources');
+  }
+
+  readMcpResource(uri: string) {
+    const qs = new URLSearchParams({ uri });
+    return this.request<McpResourceContent>(`/api/v1/mcp/resources/read?${qs.toString()}`);
+  }
+
   listToolCalls(limit = 100) {
     return this.request<ToolCallRecord[]>(`/api/v1/mcp/activity?limit=${limit}`);
   }
 
+  cancelToolCall(requestId: string) {
+    return this.request<ToolCallRecord>(
+      `/api/v1/mcp/activity/${encodeURIComponent(requestId)}/cancel`,
+      { method: 'POST' }
+    );
+  }
+
+  listApprovals() {
+    return this.request<ApprovalRequest[]>('/api/v1/approvals');
+  }
+
+  decideApproval(approvalId: string, decision: ApprovalDecision) {
+    return this.request<ApprovalRequest>(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(decision),
+    });
+  }
+
+  openConfigLocation(payload: OpenLocationRequest) {
+    return this.request<OpenLocationResult>('/api/v1/fs/open-location', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
   getSecurityPolicy() {
     return this.request<SecurityPolicy>('/api/v1/security/policy');
+  }
+
+  listAudit(limit = 100) {
+    return this.request<AuditEntry[]>(`/api/v1/audit?limit=${limit}`);
+  }
+
+  listLogs(limit = 150) {
+    return this.request<AgentLogEntry[]>(`/api/v1/logs?limit=${limit}`);
   }
 
   subscribeEvents(onEvent: (event: AgentEvent) => void, onError?: () => void): () => void {

@@ -7,8 +7,9 @@
 export const BRAND = {
   name: 'Hostline',
   legalName: 'Hostline Systems',
-  domain: 'hostline.dev',
-  supportEmail: 'security@hostline.dev',
+  url: 'https://hostline.vercel.app/',
+  domain: 'hostline.vercel.app',
+  securityUrl: 'https://github.com/s-inbarasan/Hostline/security/advisories',
   repositoryUrl: 'https://github.com/s-inbarasan/Hostline',
   tagline: 'Local-first Windows orchestration for AI clients.',
   summary:

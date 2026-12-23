@@ -82,7 +82,7 @@ export function UpdatesMaintenanceSection() {
               <button
                 type="button"
                 onClick={startSimulatedAgent}
-                className="rounded-md bg-accent px-4 py-2 text-xs font-medium text-white hover:bg-accent-hover"
+                className="rounded-md bg-accent px-4 py-2 text-xs font-medium text-canvas hover:bg-accent-hover"
               >
                 Start simulated agent
               </button>

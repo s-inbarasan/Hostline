@@ -8,7 +8,9 @@
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
     "clean": "node --input-type=commonjs -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "agent": "node agent/hostline-agent.mjs",
+    "test:mcp": "node tests/mcp-integration.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

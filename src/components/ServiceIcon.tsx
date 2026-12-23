@@ -51,7 +51,7 @@ export function ServiceIcon({ name, size = 20, className = '', title }: ServiceI
       title={title ?? meta.label}
       width={size}
       height={size}
-      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setAttempt((prev) => prev + 1)}
       style={{ width: size, height: size }}

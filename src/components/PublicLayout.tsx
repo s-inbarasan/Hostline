@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { BRAND } from '../config/brand';
 import { BrandLogo } from './BrandLogo';
+import { ServiceIcon } from './ServiceIcon';
 import { ThemeToggle } from './ThemeToggle';
 
 const NAV_LINKS = [
@@ -72,16 +73,17 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             <ThemeToggle compact />
             <Link
               to="/download"
-              className="hidden rounded-md bg-ink px-4 py-2 text-xs font-medium text-canvas transition-opacity hover:opacity-90 whitespace-nowrap shrink-0 md:inline-flex"
+              className="hidden items-center gap-2 rounded-md border border-transparent bg-ink px-4 py-2 text-xs font-medium text-canvas transition-all duration-150 hover:opacity-90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong whitespace-nowrap shrink-0 md:inline-flex dark:border-line-strong dark:bg-surface-subtle dark:text-ink dark:hover:bg-[#232730]"
             >
-              Download Setup
+              <ServiceIcon name="windows" size={14} />
+              <span>Download Setup</span>
             </Link>
             <button
               type="button"
               onClick={() => setMobileOpen((prev) => !prev)}
               aria-expanded={mobileOpen}
               aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-canvas text-ink md:hidden"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-canvas text-ink transition-colors hover:bg-surface active:scale-[0.97] md:hidden"
             >
               {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
@@ -136,9 +138,10 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
               <Link
                 to="/download"
                 onClick={() => setMobileOpen(false)}
-                className="inline-flex min-h-[44px] w-full items-center justify-center rounded-md bg-ink px-4 py-2.5 text-sm font-medium text-canvas"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-transparent bg-ink px-4 py-2.5 text-sm font-medium text-canvas transition-all duration-150 hover:opacity-90 active:scale-[0.99] dark:border-line-strong dark:bg-surface-subtle dark:text-ink dark:hover:bg-[#232730]"
               >
-                Download Setup
+                <ServiceIcon name="windows" size={15} />
+                <span>Download Setup</span>
               </Link>
             </div>
           </nav>
@@ -148,10 +151,12 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
       <main className="flex-1">{children}</main>
 
       <footer className="border-t border-line bg-surface">
-        <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-12">
-          <div className="grid grid-cols-2 gap-8 md:grid-cols-4 md:gap-10">
-            <div className="col-span-2 md:col-span-1">
-              <BrandLogo size="sm" />
+        <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-12 lg:py-14">
+          <div className="grid grid-cols-2 gap-x-6 gap-y-8 sm:grid-cols-3 lg:grid-cols-12 lg:gap-10">
+            <div className="col-span-2 sm:col-span-3 lg:col-span-4">
+              <Link to="/" className="inline-flex transition-opacity hover:opacity-85">
+                <BrandLogo size="sm" />
+              </Link>
               <p className="mt-3 max-w-xs text-xs leading-relaxed text-ink-muted">
                 {BRAND.tagline}
               </p>
@@ -160,52 +165,84 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
               </div>
             </div>
 
-            <div>
+            <div className="col-span-1 lg:col-span-2">
               <h3 className="font-display text-xs font-semibold text-ink">Product</h3>
-              <ul className="mt-3 space-y-2.5 text-xs text-ink-muted">
-                <li><Link to="/" className="hover:text-ink">Overview</Link></li>
-                <li><Link to="/download" className="hover:text-ink">Windows Installer</Link></li>
-                <li><Link to="/html-dev" className="hover:text-ink">Sample Preview</Link></li>
-                <li><Link to="/docs/integrations" className="hover:text-ink">Client Integrations</Link></li>
+              <ul className="mt-3 space-y-2 text-xs text-ink-muted">
+                <li><Link to="/" className="inline-flex py-0.5 transition-colors hover:text-ink">Overview</Link></li>
+                <li><Link to="/download" className="inline-flex py-0.5 transition-colors hover:text-ink">Windows Installer</Link></li>
+                <li><Link to="/live" className="inline-flex py-0.5 transition-colors hover:text-ink">Live Agent Console</Link></li>
+                <li><Link to="/html-dev" className="inline-flex py-0.5 transition-colors hover:text-ink">Sample Preview</Link></li>
+                <li><Link to="/docs/integrations" className="inline-flex py-0.5 transition-colors hover:text-ink">Client Integrations</Link></li>
               </ul>
             </div>
 
-            <div>
+            <div className="col-span-1 lg:col-span-3">
               <h3 className="font-display text-xs font-semibold text-ink">Documentation</h3>
-              <ul className="mt-3 space-y-2.5 text-xs text-ink-muted">
-                <li><Link to="/docs/installation" className="hover:text-ink">Installation</Link></li>
-                <li><Link to="/docs/security" className="hover:text-ink">Security Model</Link></li>
-                <li><Link to="/docs/architecture" className="hover:text-ink">Architecture</Link></li>
-                <li><Link to="/docs/configuration" className="hover:text-ink">Configuration</Link></li>
+              <ul className="mt-3 space-y-2 text-xs text-ink-muted">
+                <li><Link to="/docs/installation" className="inline-flex py-0.5 transition-colors hover:text-ink">Installation</Link></li>
+                <li><Link to="/docs/security" className="inline-flex py-0.5 transition-colors hover:text-ink">Security Model</Link></li>
+                <li><Link to="/docs/architecture" className="inline-flex py-0.5 transition-colors hover:text-ink">Architecture</Link></li>
+                <li><Link to="/docs/configuration" className="inline-flex py-0.5 transition-colors hover:text-ink">Configuration</Link></li>
               </ul>
             </div>
 
-            <div className="col-span-2 sm:col-span-1">
+            <div className="col-span-2 sm:col-span-1 lg:col-span-3">
               <h3 className="font-display text-xs font-semibold text-ink">Reference</h3>
-              <ul className="mt-3 space-y-2.5 text-xs text-ink-muted">
-                <li><Link to="/docs/api" className="hover:text-ink">Local API Contracts</Link></li>
-                <li><Link to="/docs/troubleshooting" className="hover:text-ink">Troubleshooting</Link></li>
+              <ul className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs text-ink-muted sm:grid-cols-1">
+                <li><Link to="/docs/api" className="inline-flex py-0.5 transition-colors hover:text-ink">Local API Contracts</Link></li>
+                <li><Link to="/docs/troubleshooting" className="inline-flex py-0.5 transition-colors hover:text-ink">Troubleshooting</Link></li>
                 <li>
-                  <a href={BRAND.installerPath} download={BRAND.installerFilename} className="hover:text-ink">
+                  <a href={BRAND.installerPath} download={BRAND.installerFilename} className="inline-flex py-0.5 transition-colors hover:text-ink">
                     {BRAND.installerFilename}
                   </a>
                 </li>
                 <li>
-                  <a href={BRAND.assets.windowsIco} download="hostline.ico" className="hover:text-ink">
+                  <a href={BRAND.assets.windowsIco} download="hostline.ico" className="inline-flex py-0.5 transition-colors hover:text-ink">
                     Windows ICO Asset
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={BRAND.repositoryUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex py-0.5 transition-colors hover:text-ink"
+                  >
+                    GitHub Repository
                   </a>
                 </li>
               </ul>
             </div>
           </div>
 
-          <div className="mt-10 flex flex-col items-start justify-between gap-2 border-t border-line pt-6 text-xs text-ink-subtle sm:flex-row sm:items-center sm:gap-3">
+          <div className="mt-10 flex flex-col items-start justify-between gap-3 border-t border-line pt-6 text-xs text-ink-subtle sm:flex-row sm:items-center">
             <span>
-              {BRAND.copyrightYear} {BRAND.legalName} · {BRAND.domain}
+              © {BRAND.copyrightYear} {BRAND.legalName} ·{' '}
+              <a href={BRAND.url} className="transition-colors hover:text-ink">
+                {BRAND.domain}
+              </a>
             </span>
-            <span className="font-mono text-[11px] sm:font-sans sm:text-xs">
-              Version {BRAND.version} · Loopback {BRAND.loopbackHost}:{BRAND.defaultPort}
-            </span>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+              <Link to="/docs/security" className="transition-colors hover:text-ink">
+                Security
+              </Link>
+              <a
+                href={BRAND.securityUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="transition-colors hover:text-ink"
+              >
+                Advisories
+              </a>
+              <a
+                href={BRAND.repositoryUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="transition-colors hover:text-ink"
+              >
+                GitHub
+              </a>
+            </div>
           </div>
         </div>
       </footer>

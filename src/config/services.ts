@@ -82,9 +82,9 @@ export const SERVICE_ICONS: Record<string, ServiceIconMeta> = {
     label: 'Windows',
     monogram: 'W',
     accentBg: '#0078D4',
-    lightUrl: `${CDN_BASE}/microsoft-windows.svg`,
-    darkUrl: `${CDN_BASE}/microsoft-windows.svg`,
-    fallbackUrls: [`${CDN_BASE}/windows-11.svg`, `${CDN_BASE}/windows.svg`],
+    lightUrl: `${CDN_BASE}/windows-11.svg`,
+    darkUrl: `${CDN_BASE}/windows-11.svg`,
+    fallbackUrls: [`${CDN_BASE}/windows-10.svg`, `${CDN_BASE}/microsoft-windows.svg`, `${CDN_BASE}/windows.svg`],
   },
   chrome: {
     slug: 'chrome',

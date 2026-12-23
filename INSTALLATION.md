@@ -2,11 +2,11 @@
 
 ## Preview Status
 
-The downloadable `hostline-setup.bat` file provided by `/download` is a **discovery-first preview bootstrapper**. It inspects OS metadata, volume capacities, installed runtimes, and TCP port ownership, asks for explicit confirmation, and prepares `%LOCALAPPDATA%\Hostline`. It does not download or execute any native agent binaries, does not crawl personal files, and does not stop unrelated Windows services.
+The downloadable `hostline-setup.bat` file provided at [https://hostline.vercel.app/download](https://hostline.vercel.app/download) is a **discovery-first preview bootstrapper**. It inspects OS metadata, volume capacities, installed runtimes, and TCP port ownership, asks for explicit confirmation, and prepares `%LOCALAPPDATA%\Hostline`. It does not download or execute any native agent binaries, does not crawl personal files, and does not stop unrelated Windows services.
 
 ## Intended Native Lifecycle
 
-1. Download `hostline-setup.bat` from `/download`.
+1. Download `hostline-setup.bat` from `https://hostline.vercel.app/download`.
 2. Verify Windows version and CPU architecture (`x64` or `arm64`).
 3. Enumerate volume metadata (drive letter, label, filesystem, total/free size).
 4. Detect Node.js, Git, PowerShell 7, `winget`, and Chrome.

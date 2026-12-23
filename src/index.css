@@ -113,8 +113,34 @@
     letter-spacing: 0.005em;
   }
 
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled),
+  summary,
+  [role="button"]:not([aria-disabled="true"]),
+  label[for] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled,
+  textarea:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
   button, a, input, select, textarea {
     outline-color: var(--hl-accent);
+  }
+
+  :focus-visible {
+    outline: 1.5px solid color-mix(in srgb, var(--hl-ink) 45%, transparent);
+    outline-offset: 2px;
+  }
+
+  button, a {
+    -webkit-tap-highlight-color: transparent;
   }
 
   code, pre, .tabular-nums {
