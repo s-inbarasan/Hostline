@@ -29,7 +29,7 @@ npm run dev
 Build and type-check:
 
 ```bash
-npm run lint
+npm run typecheck
 npm run build
 ```
 
