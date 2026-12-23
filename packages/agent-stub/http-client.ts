@@ -180,27 +180,27 @@ export class HostlineAgentClient {
             buffer += decoder.decode(value, { stream: true });
 
             while (true) {
-              const boundary = buffer.search(/\\r?\\n\\r?\\n/);
+              const boundary = buffer.search(/\r?\n\r?\n/);
               if (boundary < 0) break;
               const frame = buffer.slice(0, boundary);
-              const separator = buffer.slice(boundary).match(/^\\r?\\n\\r?\\n/)?.[0] ?? '\\n\\n';
+              const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)?.[0] ?? '\n\n';
               buffer = buffer.slice(boundary + separator.length);
 
               let eventType = 'message';
               const data: string[] = [];
-              for (const line of frame.split(/\\r?\\n/)) {
+              for (const line of frame.split(/\r?\n/)) {
                 if (!line || line.startsWith(':')) continue;
                 const colon = line.indexOf(':');
                 const field = colon < 0 ? line : line.slice(0, colon);
                 const fieldValue = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
                 if (field === 'event') eventType = fieldValue || 'message';
-                if (field === 'id' && !fieldValue.includes('\\0')) lastEventId = fieldValue;
+                if (field === 'id' && !fieldValue.includes('\0')) lastEventId = fieldValue;
                 if (field === 'data') data.push(fieldValue);
               }
 
               if (data.length && (eventType === 'message' || eventType === 'agent.event')) {
                 try {
-                  onEvent(JSON.parse(data.join('\\n')) as AgentEvent);
+                  onEvent(JSON.parse(data.join('\n')) as AgentEvent);
                 } catch {
                   // Ignore malformed event payloads without terminating the stream.
                 }
