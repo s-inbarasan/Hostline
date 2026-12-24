@@ -26,7 +26,11 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createInventoryEngine } from './inventory-engine.mjs';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const AGENT_VERSION = '0.5.0';
 const SUPPORTED_PROTOCOLS = ['2025-11-05', '2025-06-18', '2025-03-26'];
 const PROTOCOL_VERSION = SUPPORTED_PROTOCOLS[0];
@@ -53,6 +57,7 @@ function parseArgs(argv) {
         ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Hostline')
         : path.join(os.homedir(), '.local', 'share', 'hostline'),
     allowRoots: [],
+    inventoryRoots: [],
     allowExecutables: [],
     allowScriptHosts: false,
     allowedOrigins: [],
@@ -72,6 +77,7 @@ function parseArgs(argv) {
     else if (arg === '--port' && argv[i + 1]) opts.port = Number(argv[++i]);
     else if (arg === '--data-dir' && argv[i + 1]) opts.dataDir = path.resolve(argv[++i]);
     else if (arg === '--allow-root' && argv[i + 1]) opts.allowRoots.push(path.resolve(argv[++i]));
+    else if (arg === '--inventory-root' && argv[i + 1]) opts.inventoryRoots.push(path.resolve(argv[++i]));
     else if (arg === '--allow-exec' && argv[i + 1]) opts.allowExecutables.push(argv[++i]);
     else if (arg === '--allow-script-hosts') opts.allowScriptHosts = true;
     else if (arg === '--allowed-origin' && argv[i + 1]) opts.allowedOrigins.push(argv[++i]);
@@ -895,6 +901,16 @@ function emitEvent(type, payload, meta = {}) {
   }
   return event;
 }
+
+const inventoryEngine = createInventoryEngine({
+  dataDir: config.dataDir,
+  agentDir: __dirname,
+  extraRoots: config.inventoryRoots,
+  writeAtomicPrivateFile,
+  recordLog,
+  appendAudit,
+  emitEvent,
+});
 
 function recordToolCall(record) {
   const idx = toolCalls.findIndex((t) => t.requestId === record.requestId);
@@ -2542,19 +2558,118 @@ const server = http.createServer(async (req, res) => {
     );
   }
 
+  if (req.method === 'GET' && pathname === '/api/v1/installation') {
+    let installMeta = {};
+    const installMetaPath = path.join(config.dataDir, 'install-state.json');
+    if (fs.existsSync(installMetaPath)) {
+      try { installMeta = JSON.parse(fs.readFileSync(installMetaPath, 'utf8')) || {}; } catch { installMeta = {}; }
+    }
+    const candidateSourceDir = path.resolve(__dirname, '..');
+    const controllerCandidate = path.join(config.dataDir, 'hostline-controller.bat');
+    return sendOk(
+      res,
+      {
+        version: AGENT_VERSION,
+        installRoot: config.dataDir,
+        sourceDir: installMeta.sourceDir || (fs.existsSync(path.join(candidateSourceDir, 'package.json')) ? candidateSourceDir : null),
+        configDir,
+        configFile: agentJsonFile,
+        vaultFile: dpapiVaultFile,
+        logsDir,
+        controllerPath: installMeta.controllerPath || (fs.existsSync(controllerCandidate) ? controllerCandidate : null),
+        shortcutPath: installMeta.shortcutPath || null,
+        port: boundPort,
+      },
+      requestId
+    );
+  }
+
+  if (req.method === 'GET' && (pathname === '/api/v1/inventory' || pathname === '/api/v1/inventory/status')) {
+    return sendOk(res, inventoryEngine.getStatus(), requestId);
+  }
+
+  if (req.method === 'POST' && pathname === '/api/v1/inventory/scan') {
+    try {
+      const parsed = await readJsonBody(req);
+      const elevated = Boolean(parsed.value?.elevated);
+      const wait = Boolean(parsed.value?.wait);
+      const customRoots = Array.isArray(parsed.value?.extraRoots)
+        ? parsed.value.extraRoots.filter((r) => typeof r === 'string' && r.trim()).slice(0, 12)
+        : [];
+      const handle = inventoryEngine.startScanAsync({ elevated, customRoots, trigger: 'scan' });
+      if (wait) {
+        const finalState = await handle.done;
+        return sendOk(res, finalState, requestId, 200);
+      }
+      handle.done.catch(() => {});
+      return sendOk(res, handle.getState(), requestId, 202);
+    } catch (err) {
+      if (err?.code === 'SCAN_ALREADY_RUNNING') {
+        return sendError(res, 409, 'SCAN_ALREADY_RUNNING', err.message, requestId);
+      }
+      return sendError(res, err?.status || 500, err?.code || 'INTERNAL_ERROR', err?.message || 'Failed to start inventory scan.', requestId);
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/v1/inventory/cancel') {
+    const outcome = inventoryEngine.cancelScan();
+    if (!outcome.cancelled) {
+      return sendError(res, 409, 'SCAN_NOT_RUNNING', 'No system tool scan is currently running.', requestId);
+    }
+    return sendOk(res, outcome.state, requestId);
+  }
+
+  if (req.method === 'POST' && pathname === '/api/v1/inventory/sync') {
+    try {
+      const finalState = await inventoryEngine.runScan({ trigger: 'sync' });
+      return sendOk(res, finalState, requestId);
+    } catch (err) {
+      if (err?.code === 'SCAN_ALREADY_RUNNING') {
+        return sendError(res, 409, 'SCAN_ALREADY_RUNNING', err.message, requestId);
+      }
+      return sendError(res, err?.status || 500, err?.code || 'INTERNAL_ERROR', err?.message || 'Inventory sync failed.', requestId);
+    }
+  }
+
   if (req.method === 'GET' && pathname === '/api/v1/storage/volumes') {
+    const inv = inventoryEngine.getStatus();
+    if (Array.isArray(inv.drivesInspected) && inv.drivesInspected.length > 0) {
+      return sendOk(
+        res,
+        inv.drivesInspected.map((d) => ({
+          driveLetter: d.name,
+          label: d.label || d.driveType,
+          filesystem: d.filesystem || 'NTFS',
+          busType: d.driveType || 'Fixed',
+          totalBytes: d.totalBytes || 0,
+          usedBytes: Math.max(0, (d.totalBytes || 0) - (d.freeBytes || 0)),
+          freeBytes: d.freeBytes || 0,
+          healthStatus: d.accessible ? 'Healthy' : 'Warning',
+          bitLockerEnabled: false,
+          readSpeedMBps: 0,
+          writeSpeedMBps: 0,
+          allowlistedRootCount: canonicalRoots.filter((r) =>
+            r.path.toLowerCase().startsWith(String(d.name || '').toLowerCase())
+          ).length,
+        })),
+        requestId
+      );
+    }
     return sendOk(
       res,
       canonicalRoots.map((r) => ({
-        id: r.id,
-        mountPoint: r.path,
+        driveLetter: path.parse(r.path).root || r.path,
         label: r.label,
-        fileSystem: 'Local',
+        filesystem: 'NTFS',
+        busType: 'Fixed',
         totalBytes: 0,
+        usedBytes: 0,
         freeBytes: 0,
-        readOnly: false,
-        allowlisted: true,
-        policyMode: 'confirm',
+        healthStatus: 'Healthy',
+        bitLockerEnabled: false,
+        readSpeedMBps: 0,
+        writeSpeedMBps: 0,
+        allowlistedRootCount: 1,
       })),
       requestId
     );
@@ -2910,6 +3025,7 @@ server.listen(config.port, config.host, () => {
 
 function shutdown(signal) {
   recordLog('INFO', 'shutdown', `Received ${signal}; closing Hostline agent cleanly.`);
+  inventoryEngine.cancelScan();
   for (const [, active] of activeExecutions.entries()) {
     active.abortController.abort();
     active.killTree?.();

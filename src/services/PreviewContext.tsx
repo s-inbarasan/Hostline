@@ -5,6 +5,8 @@ import type {
   AuditEntry,
   ClientConnection,
   ConnectionState,
+  InstallationIdentity,
+  InventoryScanState,
   McpConnectionTestResult,
   McpToolDefinition,
   NetworkStatus,
@@ -20,6 +22,8 @@ import type {
 import {
   PREVIEW_AUDIT,
   PREVIEW_CLIENTS,
+  PREVIEW_INSTALLATION,
+  PREVIEW_INVENTORY,
   PREVIEW_LOGS,
   PREVIEW_NETWORK,
   PREVIEW_PROCESSES,
@@ -94,6 +98,11 @@ interface PreviewContextValue {
   simulateApprovalRequest: () => void;
   connectionTests: Record<string, McpConnectionTestResult>;
   testClientConnection: (clientId: string) => McpConnectionTestResult | null;
+  installation: InstallationIdentity;
+  inventory: InventoryScanState;
+  startInventoryScan: (opts?: { elevatedScan?: boolean }) => Promise<void>;
+  cancelInventoryScan: () => Promise<void>;
+  syncInventory: () => Promise<void>;
 }
 
 const PreviewContext = createContext<PreviewContextValue | null>(null);
@@ -159,6 +168,9 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
     )
   );
 
+  const [installation] = useState<InstallationIdentity>(PREVIEW_INSTALLATION);
+  const [inventory, setInventory] = useState<InventoryScanState>(PREVIEW_INVENTORY);
+  const scanTimersRef = useRef<number[]>([]);
   const reconnectTimerRef = useRef<number | null>(null);
   const pendingToolTimersRef = useRef<Map<string, number>>(new Map());
 
@@ -223,6 +235,8 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       for (const timer of pendingToolTimersRef.current.values()) window.clearTimeout(timer);
       pendingToolTimersRef.current.clear();
+      for (const timer of scanTimersRef.current) window.clearTimeout(timer);
+      scanTimersRef.current = [];
     };
   }, []);
 
@@ -710,6 +724,105 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
     [clients, connectionState, pushNotice, tools]
   );
 
+  const clearScanTimers = useCallback(() => {
+    for (const t of scanTimersRef.current) window.clearTimeout(t);
+    scanTimersRef.current = [];
+  }, []);
+
+  const startInventoryScan = useCallback(
+    async (opts?: { elevatedScan?: boolean }) => {
+      if (connectionState !== 'online' || !agentRunning) {
+        pushNotice('warn', 'Cannot start Scan & Sync while the simulated agent is offline.');
+        return;
+      }
+      if (inventory.status === 'scanning') {
+        pushNotice('warn', 'A simulated Scan & Sync is already running.');
+        return;
+      }
+      clearScanTimers();
+      const scanId = `scan_sim_${randomHex(4)}`;
+      const startedAt = new Date().toISOString();
+      setInventory((prev) => ({
+        ...prev,
+        scanId,
+        status: 'scanning',
+        startedAt,
+        progressPercent: 18,
+        currentPhase: opts?.elevatedScan
+          ? 'Running preview UAC scan-only pass across local drives...'
+          : 'Inspecting drives, PATH, and Program Files (preview)...',
+        errorMessage: undefined,
+      }));
+      appendLog('INFO', 'inventory', `Started simulated system tool scan (${scanId})`);
+
+      const t1 = window.setTimeout(() => {
+        setInventory((prev) =>
+          prev.scanId === scanId && prev.status === 'scanning'
+            ? { ...prev, progressPercent: 56, currentPhase: 'Querying Windows Uninstall & App Paths registry...' }
+            : prev
+        );
+      }, 450);
+
+      const t2 = window.setTimeout(() => {
+        setInventory((prev) =>
+          prev.scanId === scanId && prev.status === 'scanning'
+            ? { ...prev, progressPercent: 86, currentPhase: 'Probing tool versions & compatibility...' }
+            : prev
+        );
+      }, 900);
+
+      const t3 = window.setTimeout(() => {
+        const doneAt = new Date().toISOString();
+        setInventory((prev) => {
+          if (prev.scanId !== scanId || prev.status !== 'scanning') return prev;
+          const nextSkipped = opts?.elevatedScan ? [] : PREVIEW_INVENTORY.skippedLocations;
+          return {
+            ...prev,
+            status: 'completed',
+            elevationUsed: Boolean(opts?.elevatedScan),
+            completedAt: doneAt,
+            lastSyncedAt: doneAt,
+            stale: false,
+            partial: nextSkipped.length > 0,
+            progressPercent: 100,
+            currentPhase: 'Scan & Sync complete (preview)',
+            skippedLocations: nextSkipped,
+          };
+        });
+        appendAudit({
+          actor: 'local-user',
+          action: 'inventory.sync',
+          target: `${inventory.tools.filter((t) => t.available).length} tools checked`,
+          outcome: 'allowed',
+          requestId: `req_${randomHex(6)}`,
+          severity: 'info',
+        });
+        pushNotice('ok', 'Preview Scan & Sync completed.');
+      }, 1350);
+
+      scanTimersRef.current = [t1, t2, t3];
+    },
+    [agentRunning, appendAudit, appendLog, clearScanTimers, connectionState, inventory.status, inventory.tools, pushNotice]
+  );
+
+  const cancelInventoryScan = useCallback(async () => {
+    if (inventory.status !== 'scanning') return;
+    clearScanTimers();
+    setInventory((prev) => ({
+      ...prev,
+      status: 'cancelled',
+      completedAt: new Date().toISOString(),
+      stale: true,
+      currentPhase: 'Scan cancelled by user (previous results kept)',
+    }));
+    appendLog('WARN', 'inventory', 'Simulated Scan & Sync cancelled by user.');
+    pushNotice('info', 'Scan cancelled cleanly.');
+  }, [appendLog, clearScanTimers, inventory.status, pushNotice]);
+
+  const syncInventory = useCallback(async () => {
+    await startInventoryScan();
+  }, [startInventoryScan]);
+
   return (
     <PreviewContext.Provider
       value={{
@@ -759,6 +872,11 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         simulateApprovalRequest,
         connectionTests,
         testClientConnection,
+        installation,
+        inventory,
+        startInventoryScan,
+        cancelInventoryScan,
+        syncInventory,
       }}
     >
       {children}

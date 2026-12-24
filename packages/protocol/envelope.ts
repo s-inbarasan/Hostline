@@ -25,6 +25,8 @@ export type ErrorCode =
   | 'NOT_FOUND'
   | 'TIMEOUT'
   | 'CONFLICT'
+  | 'SCAN_ALREADY_RUNNING'
+  | 'SCAN_NOT_RUNNING'
   | 'INTERNAL_ERROR'
   | 'AGENT_OFFLINE';
 
@@ -70,7 +72,13 @@ export type AgentEventType =
   | 'client.disconnected'
   | 'audit.appended'
   | 'error.raised'
-  | 'network.changed';
+  | 'network.changed'
+  | 'inventory.scan.started'
+  | 'inventory.scan.progress'
+  | 'inventory.scan.completed'
+  | 'inventory.scan.cancelled'
+  | 'inventory.scan.failed'
+  | 'inventory.synced';
 
 export interface AgentEvent<TPayload = unknown> {
   eventId: string;

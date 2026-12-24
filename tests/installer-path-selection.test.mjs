@@ -23,8 +23,11 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 const SETUP_BAT = path.resolve('public/installers/hostline-setup.bat');
+const CONTROLLER_BAT = path.resolve('public/installers/hostline-controller.bat');
 const UNINSTALL_BAT = path.resolve('public/installers/hostline-uninstall.bat');
 const LIFECYCLE_PS1 = path.resolve('agent/hostline-lifecycle.ps1');
+const INVENTORY_PS1 = path.resolve('agent/hostline-inventory.ps1');
+const ELEVATED_PS1 = path.resolve('agent/hostline-elevated-scan.ps1');
 
 function extractSection(batText, label) {
   const idx = batText.indexOf(`\r\n:${label}\r\n`);
@@ -353,17 +356,25 @@ function runAll() {
 
   try {
     // -----------------------------------------------------------------------
-    // 0. Static integrity & security verification on BOTH .bat files + .ps1
+    // 0. Static integrity & security verification on ALL 3 .bat files + .ps1
     // -----------------------------------------------------------------------
     const setupRaw = fs.readFileSync(SETUP_BAT, 'utf8');
+    const controllerRaw = fs.readFileSync(CONTROLLER_BAT, 'utf8');
     const uninstallRaw = fs.readFileSync(UNINSTALL_BAT, 'utf8');
     const lifecycleRaw = fs.readFileSync(LIFECYCLE_PS1, 'utf8');
+    const inventoryPsRaw = fs.readFileSync(INVENTORY_PS1, 'utf8');
+    const elevatedPsRaw = fs.readFileSync(ELEVATED_PS1, 'utf8');
 
     for (const [name, raw] of [
       ['public/installers/hostline-setup.bat', setupRaw],
+      ['public/installers/hostline-controller.bat', controllerRaw],
       ['public/installers/hostline-uninstall.bat', uninstallRaw],
     ]) {
       assert.equal(raw.replace(/\r\n/g, '').includes('\n'), false, `${name} must use strict CRLF line endings`);
+      assert.ok(
+        /setlocal EnableExtensions DisableDelayedExpansion/i.test(raw),
+        `${name} must keep DisableDelayedExpansion so '!' in Windows paths is preserved`
+      );
       const labels = new Set([...raw.matchAll(/^:([A-Za-z0-9_]+)\s*$/gm)].map((m) => m[1].toLowerCase()));
       for (const m of raw.matchAll(/\b(?:goto|call)\s+:([A-Za-z0-9_]+)/gi)) {
         assert.ok(labels.has(m[1].toLowerCase()), `${name} references missing label :${m[1]}`);
@@ -377,19 +388,71 @@ function runAll() {
       }
     }
 
-    // Verify setup.bat never uses raw `mkdir` cleanly replaced by .NET CreateDirectory
+    // Verify setup.bat never uses raw `mkdir`, registers permanent controller & Desktop shortcut, and links official icon
     assert.equal(/^\s*mkdir\b/im.test(setupRaw), false, 'hostline-setup.bat must not contain raw mkdir fallback');
-
-    // Verify launch commands & agent usage propagate dynamic --data-dir and --port
     assert.ok(
       setupRaw.includes('--data-dir "%HL_INSTALL_DIR%" --port %HL_PORT%'),
       'Agent launch must propagate selected --data-dir and --port'
     );
     assert.ok(
-      setupRaw.includes('--data-dir "!HL_INSTALL_DIR!" --reveal-vault'),
+      setupRaw.includes('--data-dir "%HL_INSTALL_DIR%" --reveal-vault'),
       'Reveal vault instruction must reference selected HL_INSTALL_DIR'
     );
+    assert.ok(
+      setupRaw.includes(':register_controller_and_shortcut') &&
+        setupRaw.includes('hostline-controller.bat') &&
+        setupRaw.includes('Hostline.lnk') &&
+        setupRaw.includes('hostline.ico') &&
+        setupRaw.includes('shell32.dll,21') &&
+        setupRaw.includes('install-state.json'),
+      'Setup must register permanent controller, official icon with fallback, install-state.json, and Desktop shortcut'
+    );
+    assert.ok(
+      setupRaw.includes('agent\\inventory-engine.mjs') && setupRaw.includes('agent\\hostline-inventory.ps1'),
+      'Setup must verify extracted inventory engine files'
+    );
     assert.equal(setupRaw.includes('Write-Output "=== Hostline'), false);
+
+    // Controller invariants: 10 options, verified GitHub release + SHA-256 update + rollback, and DataDir propagation
+    for (const phrase of [
+      '1. Start Hostline',
+      '2. Stop Hostline',
+      '3. Restart Hostline',
+      '4. Open Hostline Dashboard',
+      '5. Scan and Sync System Tools',
+      '6. Update Hostline',
+      '7. View Installation Status',
+      '8. Open Logs and Diagnostics',
+      '9. Uninstall Hostline',
+      '0. Exit',
+      '/api/v1/inventory/sync',
+      'releases/latest',
+      '[ROLLBACK]',
+    ]) {
+      assert.ok(controllerRaw.includes(phrase), `hostline-controller.bat missing expected capability: ${phrase}`);
+    }
+
+    // Uninstaller invariants: 4-root discovery, ambiguity refusal, preserve data by default, separate purge prompt
+    assert.ok(uninstallRaw.includes('AMBIG|') && uninstallRaw.includes('preserved') && uninstallRaw.includes(':confirm_data_purge'));
+    const rmAppIdx = uninstallRaw.indexOf(':confirm_app_remove');
+    const donePreservedIdx = uninstallRaw.indexOf(':done_preserved');
+    const rmDataIdx = uninstallRaw.indexOf(':do_data_purge');
+    assert.ok(rmAppIdx > 0 && donePreservedIdx > rmAppIdx && rmDataIdx > donePreservedIdx);
+
+    // PowerShell 5.1 syntax discipline across all .ps1 scripts (avoid PS7-only -AsHashtable or ?? operator)
+    for (const [psName, psText] of [
+      ['agent/hostline-lifecycle.ps1', lifecycleRaw],
+      ['agent/hostline-inventory.ps1', inventoryPsRaw],
+      ['agent/hostline-elevated-scan.ps1', elevatedPsRaw],
+    ]) {
+      assert.equal(/\bConvertFrom-Json\b[^\n]*-AsHashtable/i.test(psText), false, `${psName} uses PS7-only -AsHashtable`);
+      assert.equal(/\s\?\?\s/.test(psText), false, `${psName} uses PS7-only ?? null-coalescing operator`);
+    }
+    assert.ok(
+      lifecycleRaw.includes('[string]$DataDir') &&
+        lifecycleRaw.includes('Get-VerifiedHostlineProcess') &&
+        lifecycleRaw.includes('Resolve-HostlineDataDir')
+    );
 
     // Extract actual PowerShell commands from setup.bat to confirm exact invariants
     const discPs = extractFirstPsCommand(extractSection(setupRaw, 'discover_install_candidates'), 'discover_install_candidates');
@@ -429,7 +492,7 @@ function runAll() {
     assert.equal(formatWin32Arg('C:\\Dir With Space\\'), '"C:\\Dir With Space\\\\"');
     assert.equal(formatWin32Arg('plain'), 'plain');
 
-    pass('0. both .bat installers (CRLF/labels/length/no-mkdir) and PowerShell arg-quoting invariants verified');
+    pass('0. all 3 .bat files (CRLF/DisableDelayedExpansion/labels/length), controller/uninstall invariants, and PS 5.1 rules verified');
 
     // -----------------------------------------------------------------------
     // Helper to isolate directories per test case
@@ -548,11 +611,11 @@ function runAll() {
     }
 
     // -----------------------------------------------------------------------
-    // 4. Paths containing spaces, parentheses, and non-ASCII characters
+    // 4. Paths containing spaces, parentheses, exclamation marks (!), & Unicode
     // -----------------------------------------------------------------------
     {
-      const { env, sysTemp } = makeEnv('case4-unicode-spaces', {
-        local: 'INBARASAN 日本語 (Work) AppData Local',
+      const { env, sysTemp } = makeEnv('case4-unicode-spaces-bang', {
+        local: 'INBARASAN! 日本語 (Work) AppData Local',
       });
       const res = runPathSelectionHarness({
         mode: 'prepare',
@@ -562,9 +625,9 @@ function runAll() {
       });
       assert.equal(res.ok, true);
       assert.equal(res.selectedPath, path.join(env.LOCALAPPDATA, 'Hostline'));
-      assert.ok(res.selectedPath.includes('日本語 (Work)'));
+      assert.ok(res.selectedPath.includes('INBARASAN! 日本語 (Work)'));
       assert.equal(fs.existsSync(path.join(res.selectedPath, 'logs')), true);
-      pass('4. paths with spaces, parentheses, and non-ASCII characters prepare and probe cleanly');
+      pass('4. paths with spaces, parentheses, exclamation marks (!), and non-ASCII Unicode prepare and probe cleanly');
     }
 
     // -----------------------------------------------------------------------

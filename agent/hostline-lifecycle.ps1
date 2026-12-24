@@ -1,24 +1,27 @@
 <#
 .SYNOPSIS
-  Safe lifecycle helper for the local Hostline MCP agent on Windows.
+  Safe adaptive lifecycle helper for the local Hostline MCP agent on Windows.
 .DESCRIPTION
-  Manages only a PID recorded in %LOCALAPPDATA%\Hostline\agent.pid after
-  verifying that the running process command line belongs to hostline-agent.mjs.
-  Explicitly quotes every Windows command-line argument so paths containing spaces,
-  apostrophes, or trailing backslashes work reliably.
-  Never terminates unrelated Node.js processes or modifies developer environments.
+  Resolves the active Hostline data/installation root via explicit -DataDir or
+  adaptive per-user discovery (LocalAppData -> AppData -> UserProfile -> Documents).
+  Manages only processes verified to belong to hostline-agent.mjs for the resolved
+  data directory. Rejects reparse-point targets, prevents duplicate agent processes,
+  checks port ownership without colliding or killing unrelated processes, and supports
+  spaces, apostrophes, parentheses, exclamation marks, and non-ASCII Unicode paths.
+  PowerShell 5.1 compatible.
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action status
-  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action start -Port 48721
-  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action stop
-  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action restart
-  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action install-startup
-  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action remove-startup
+  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action status -DataDir "C:\Users\Dev\Hostline"
+  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action start -DataDir "C:\Users\Dev\Hostline" -Port 48721
+  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action stop -DataDir "C:\Users\Dev\Hostline"
+  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action restart -DataDir "C:\Users\Dev\Hostline"
+  powershell -ExecutionPolicy Bypass -File agent\hostline-lifecycle.ps1 -Action install-startup -DataDir "C:\Users\Dev\Hostline"
 #>
 param(
   [Parameter(Mandatory = $true)]
   [ValidateSet('start', 'stop', 'restart', 'status', 'install-startup', 'remove-startup')]
   [string]$Action,
+
+  [string]$DataDir = '',
 
   [ValidateRange(1024, 65535)]
   [int]$Port = 48721,
@@ -27,21 +30,150 @@ param(
 
   [string[]]$AllowExec = @(),
 
-  [switch]$ExportPlaintextCredentials
+  [switch]$ExportPlaintextCredentials,
+
+  [switch]$Json
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
-if (-not $env:LOCALAPPDATA) {
-  throw 'LOCALAPPDATA is not defined. Cannot determine safe per-user Hostline directory.'
+function Normalize-PathSafe {
+  param([string]$RawPath)
+  if ([string]::IsNullOrWhiteSpace($RawPath)) { return $null }
+  try {
+    $full = [System.IO.Path]::GetFullPath($RawPath)
+    if ($full.Length -gt 3) {
+      return $full.TrimEnd('\', '/')
+    }
+    return $full
+  } catch {
+    return $null
+  }
 }
 
-$DataDir = Join-Path $env:LOCALAPPDATA 'Hostline'
-$LogsDir = Join-Path $DataDir 'logs'
-$PidFile = Join-Path $DataDir 'agent.pid'
+function Test-HasReparsePoint {
+  param([string]$TargetPath)
+  if (-not $TargetPath) { return $false }
+  if (-not (Test-Path -LiteralPath $TargetPath)) { return $false }
+  $item = Get-Item -LiteralPath $TargetPath -Force -ErrorAction Stop
+  return (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+function Assert-PathSafeTree {
+  param([string]$TargetDir)
+  $norm = Normalize-PathSafe $TargetDir
+  if (-not $norm) { throw 'Resolved installation path is invalid or empty.' }
+
+  $blockedBases = @($env:TEMP, $env:TMP, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:SystemRoot) |
+    ForEach-Object { Normalize-PathSafe $_ } | Where-Object { $_ }
+  foreach ($b in $blockedBases) {
+    if ([string]::Equals($norm, $b, [StringComparison]::OrdinalIgnoreCase) -or
+        $norm.StartsWith(($b + '\'), [StringComparison]::OrdinalIgnoreCase)) {
+      throw "Refusing unsafe protected or temporary installation path: $norm"
+    }
+  }
+
+  $driveRoot = Normalize-PathSafe ([System.IO.Path]::GetPathRoot($norm))
+  $cur = $norm
+  while ($cur -and -not [string]::Equals($cur, $driveRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    if (Test-HasReparsePoint $cur) {
+      throw "Unsafe reparse point or junction detected in path chain: $cur"
+    }
+    $parent = Normalize-PathSafe (Split-Path -Parent $cur)
+    if (-not $parent -or $parent -eq $cur) { break }
+    $cur = $parent
+  }
+
+  foreach ($sub in @('source', 'config', 'logs', 'backups', 'tmp', 'vault.dpapi.json', 'config\vault.dpapi.json', 'config\agent.json')) {
+    $sp = Join-Path $norm $sub
+    if (Test-HasReparsePoint $sp) {
+      throw "Unsafe reparse point detected inside Hostline path: $sp"
+    }
+  }
+  return $norm
+}
+
+function Resolve-HostlineDataDir {
+  param([string]$ExplicitDir)
+  if (-not [string]::IsNullOrWhiteSpace($ExplicitDir)) {
+    return Assert-PathSafeTree $ExplicitDir
+  }
+
+  $docsRaw = if ($env:HL_DOCUMENTS_DIR) { $env:HL_DOCUMENTS_DIR } else { [Environment]::GetFolderPath('MyDocuments') }
+  $rawCandidates = @(
+    @('LocalAppData', $env:LOCALAPPDATA),
+    @('AppData', $env:APPDATA),
+    @('UserProfile', $env:USERPROFILE),
+    @('Documents', $docsRaw)
+  )
+  $markers = @('install-state.json', 'source', 'config\agent.json', 'config\vault.dpapi.json', 'vault.dpapi.json', 'state.json', 'agent.pid', 'logs', 'backups')
+  $seen = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
+  $existing = New-Object System.Collections.Generic.List[string]
+  $firstValid = $null
+
+  foreach ($rc in $rawCandidates) {
+    $base = Normalize-PathSafe $rc[1]
+    if (-not $base) { continue }
+    $cand = Join-Path $base 'Hostline'
+    if (-not $seen.Add($cand)) { continue }
+    try {
+      [void](Assert-PathSafeTree $cand)
+    } catch {
+      continue
+    }
+    if (-not $firstValid -and (Test-Path -LiteralPath $base -PathType Container)) {
+      $firstValid = $cand
+    }
+    foreach ($m in $markers) {
+      if (Test-Path -LiteralPath (Join-Path $cand $m)) {
+        $existing.Add($cand)
+        break
+      }
+    }
+  }
+
+  if ($existing.Count -gt 1) {
+    throw ("Multiple existing Hostline installations were detected (" + ($existing -join '; ') + "). Pass -DataDir explicitly to select one.")
+  }
+  if ($existing.Count -eq 1) {
+    return $existing[0]
+  }
+  if ($firstValid) {
+    return $firstValid
+  }
+  throw 'Unable to resolve any safe per-user Hostline directory.'
+}
+
+$ResolvedDataDir = Resolve-HostlineDataDir -ExplicitDir $DataDir
+$ConfigDir = Join-Path $ResolvedDataDir 'config'
+$ConfigFile = Join-Path $ConfigDir 'agent.json'
+$LogsDir = Join-Path $ResolvedDataDir 'logs'
+$PidFile = Join-Path $ResolvedDataDir 'agent.pid'
 $TaskName = 'HostlineAgent'
+
+if (-not $PSBoundParameters.ContainsKey('Port') -and (Test-Path -LiteralPath $ConfigFile -PathType Leaf)) {
+  try {
+    $cfgObj = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($cfgObj -and $cfgObj.port) {
+      $cfgPort = [int]$cfgObj.port
+      if ($cfgPort -ge 1024 -and $cfgPort -le 65535) {
+        $Port = $cfgPort
+      }
+    }
+  } catch {
+    # Ignore invalid config JSON and keep default port
+  }
+}
+
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$AgentScript = [System.IO.Path]::GetFullPath((Join-Path $ScriptDir 'hostline-agent.mjs'))
+$AgentScript = Normalize-PathSafe (Join-Path $ScriptDir 'hostline-agent.mjs')
+if (-not (Test-Path -LiteralPath $AgentScript -PathType Leaf)) {
+  $altAgent = Normalize-PathSafe (Join-Path $ResolvedDataDir 'source\agent\hostline-agent.mjs')
+  if ($altAgent -and (Test-Path -LiteralPath $altAgent -PathType Leaf)) {
+    $AgentScript = $altAgent
+  }
+}
 
 function Format-Win32Arg {
   param([AllowEmptyString()][string]$Value)
@@ -49,7 +181,6 @@ function Format-Win32Arg {
   if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') {
     return $Value
   }
-  # Exact CommandLineToArgvW escaping for spaces, quotes, and backslashes
   $escaped = $Value -replace '(\\*)"', '$1$1\"'
   $escaped = $escaped -replace '(\\+)$', '$1$1'
   return '"' + $escaped + '"'
@@ -87,63 +218,127 @@ function Build-AgentArgumentString {
   return ($parts -join ' ')
 }
 
+function Test-CommandLineBelongsToHostline {
+  param([string]$CmdLine, [string]$ExpectedDataDir)
+  if ([string]::IsNullOrWhiteSpace($CmdLine)) { return $false }
+  if ($CmdLine -notmatch 'hostline-agent\.mjs') { return $false }
+  if ($CmdLine -match '--data-dir') {
+    return ($CmdLine.IndexOf($ExpectedDataDir, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+  }
+  return $true
+}
+
 function Get-VerifiedHostlineProcess {
-  if (-not (Test-Path -LiteralPath $PidFile)) {
-    return $null
+  # 1. Verify recorded agent.pid first
+  if (Test-Path -LiteralPath $PidFile -PathType Leaf) {
+    $raw = (Get-Content -LiteralPath $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    $pidNum = 0
+    if ([int]::TryParse([string]$raw, [ref]$pidNum) -and $pidNum -gt 0) {
+      $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $pidNum" -ErrorAction SilentlyContinue
+      if ($proc -and (Test-CommandLineBelongsToHostline $proc.CommandLine $ResolvedDataDir)) {
+        return $proc
+      }
+      if (-not $proc) {
+        Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+      } else {
+        Write-Warning "PID $pidNum does not belong to hostline-agent.mjs for $ResolvedDataDir; ignoring stale PID file."
+        Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+      }
+    }
   }
-  $raw = (Get-Content -LiteralPath $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-  $pidNum = 0
-  if (-not [int]::TryParse([string]$raw, [ref]$pidNum) -or $pidNum -le 0) {
-    return $null
+
+  # 2. Prevent duplicates if hostline-agent.mjs is already running for this DataDir without agent.pid
+  $candidates = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue
+  foreach ($c in $candidates) {
+    if (Test-CommandLineBelongsToHostline $c.CommandLine $ResolvedDataDir) {
+      return $c
+    }
   }
-  $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $pidNum" -ErrorAction SilentlyContinue
-  if (-not $proc) {
-    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
-    return $null
-  }
-  if ($proc.CommandLine -and $proc.CommandLine -match 'hostline-agent\.mjs') {
-    return $proc
-  }
-  # PID was recycled by an unrelated process — never touch it
-  Write-Warning "PID $pidNum does not belong to hostline-agent.mjs; ignoring stale PID file."
-  Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
   return $null
+}
+
+function Get-PortOwnerPid {
+  param([int]$ListenPort)
+  try {
+    if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
+      $conn = Get-NetTCPConnection -LocalPort $ListenPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($conn -and $conn.OwningProcess -gt 0) {
+        return [int]$conn.OwningProcess
+      }
+    }
+  } catch {
+    # Fallback cleanly to netstat
+  }
+  try {
+    $lines = & netstat -ano 2>$null
+    foreach ($ln in $lines) {
+      if ($ln -match (":$ListenPort\s+") -and $ln -match 'LISTENING\s+(\d+)\s*$') {
+        return [int]$Matches[1]
+      }
+    }
+  } catch {
+    # ignore
+  }
+  return 0
 }
 
 function Stop-HostlineAgent {
   $proc = Get-VerifiedHostlineProcess
   if (-not $proc) {
-    Write-Output 'Hostline agent is not running (no verified PID).'
+    if ($Json) {
+      @{ status = 'stopped'; pid = $null; port = $Port; dataDir = $ResolvedDataDir; stopped = $false } | ConvertTo-Json -Compress
+    } else {
+      Write-Output "Hostline agent is not running for $ResolvedDataDir (no verified PID)."
+    }
     return
   }
-  Write-Output "Stopping verified Hostline agent PID $($proc.ProcessId)..."
+  if (-not $Json) {
+    Write-Output "Stopping verified Hostline agent PID $($proc.ProcessId)..."
+  }
   Stop-Process -Id $proc.ProcessId -ErrorAction Stop
   Start-Sleep -Milliseconds 600
   if (Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue) {
     Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
   }
   Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
-  Write-Output 'Hostline agent stopped cleanly.'
+  if ($Json) {
+    @{ status = 'stopped'; pid = [int]$proc.ProcessId; port = $Port; dataDir = $ResolvedDataDir; stopped = $true } | ConvertTo-Json -Compress
+  } else {
+    Write-Output 'Hostline agent stopped cleanly.'
+  }
 }
 
 function Start-HostlineAgent {
   $existing = Get-VerifiedHostlineProcess
   if ($existing) {
-    Write-Output "Hostline agent is already running (PID $($existing.ProcessId))."
+    if ($Json) {
+      @{ status = 'running'; pid = [int]$existing.ProcessId; port = $Port; dataDir = $ResolvedDataDir; alreadyRunning = $true } | ConvertTo-Json -Compress
+    } else {
+      Write-Output "Hostline agent is already running (PID $($existing.ProcessId))."
+    }
     return
   }
-  if (-not (Test-Path -LiteralPath $AgentScript)) {
+
+  $portOwner = Get-PortOwnerPid -ListenPort $Port
+  if ($portOwner -gt 0) {
+    $ownerProc = Get-CimInstance Win32_Process -Filter "ProcessId = $portOwner" -ErrorAction SilentlyContinue
+    $ownerName = if ($ownerProc) { $ownerProc.Name } else { 'unknown process' }
+    throw "Port $Port is already occupied by $ownerName (PID $portOwner). Hostline will not collide or terminate unrelated processes."
+  }
+
+  if (-not $AgentScript -or -not (Test-Path -LiteralPath $AgentScript -PathType Leaf)) {
     throw "Agent script not found: $AgentScript"
   }
   $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
   if (-not $nodeCmd) {
     throw 'Node.js 20+ LTS is required on PATH to start Hostline.'
   }
-  New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null
+
+  $null = [System.IO.Directory]::CreateDirectory($LogsDir)
   $argumentString = Build-AgentArgumentString `
     -ScriptPath $AgentScript `
     -ListenPort $Port `
-    -TargetDataDir $DataDir `
+    -TargetDataDir $ResolvedDataDir `
     -RootPath $AllowRoot `
     -ExecAllowlist $AllowExec `
     -IncludePlaintextExport ([bool]$ExportPlaintextCredentials)
@@ -158,26 +353,76 @@ function Start-HostlineAgent {
     -RedirectStandardError $stderrLog `
     -PassThru
   Set-Content -LiteralPath $PidFile -Value ([string]$started.Id) -Encoding Ascii -NoNewline
-  Start-Sleep -Milliseconds 900
-  try {
-    $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec 3
-    if ($health.ok) {
-      Write-Output "Hostline agent started (PID $($started.Id)) on http://127.0.0.1:$Port (version $($health.data.version))."
-      return
+
+  $healthy = $false
+  $agentVersion = $null
+  for ($i = 0; $i -lt 12; $i++) {
+    Start-Sleep -Milliseconds 350
+    try {
+      $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec 2 -ErrorAction Stop
+      if ($health.ok) {
+        $healthy = $true
+        $agentVersion = $health.data.version
+        break
+      }
+    } catch {
+      # keep waiting
     }
-  } catch {
-    # Fall through to log warning
   }
-  Write-Warning "Agent started (PID $($started.Id)) but health check did not respond yet. Check $stderrLog."
+
+  if ($Json) {
+    @{
+      status = if ($healthy) { 'running' } else { 'starting' }
+      pid = [int]$started.Id
+      port = $Port
+      dataDir = $ResolvedDataDir
+      version = $agentVersion
+      healthy = $healthy
+    } | ConvertTo-Json -Compress
+    return
+  }
+
+  if ($healthy) {
+    Write-Output "Hostline agent started (PID $($started.Id)) on http://127.0.0.1:$Port (version $agentVersion, dataDir $ResolvedDataDir)."
+  } else {
+    Write-Warning "Agent started (PID $($started.Id)) but health check did not respond yet. Check $stderrLog."
+  }
 }
 
 switch ($Action) {
   'status' {
     $proc = Get-VerifiedHostlineProcess
-    if ($proc) {
-      Write-Output "Running (PID $($proc.ProcessId)): $($proc.CommandLine)"
+    $portOwner = Get-PortOwnerPid -ListenPort $Port
+    $healthy = $false
+    $agentVer = $null
+    if ($proc -or $portOwner -gt 0) {
+      try {
+        $h = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec 2 -ErrorAction Stop
+        if ($h.ok) {
+          $healthy = $true
+          $agentVer = $h.data.version
+        }
+      } catch {
+        $healthy = $false
+      }
+    }
+    if ($Json) {
+      @{
+        status = if ($proc -and $healthy) { 'running' } elseif ($proc) { 'unresponsive' } else { 'stopped' }
+        pid = if ($proc) { [int]$proc.ProcessId } else { $null }
+        port = $Port
+        portOccupiedByOther = if (-not $proc -and $portOwner -gt 0) { $portOwner } else { $null }
+        dataDir = $ResolvedDataDir
+        agentScript = $AgentScript
+        healthy = $healthy
+        version = $agentVer
+      } | ConvertTo-Json -Compress
     } else {
-      Write-Output 'Stopped.'
+      if ($proc) {
+        Write-Output "Running (PID $($proc.ProcessId), port $Port, dataDir $ResolvedDataDir, healthy=$healthy): $($proc.CommandLine)"
+      } else {
+        Write-Output "Stopped (dataDir $ResolvedDataDir, port $Port)."
+      }
     }
   }
   'start' { Start-HostlineAgent }
@@ -187,7 +432,7 @@ switch ($Action) {
     Start-HostlineAgent
   }
   'install-startup' {
-    $confirm = Read-Host "Register per-user Windows logon task '$TaskName' to start Hostline on loopback port $Port? [yes/no]"
+    $confirm = Read-Host "Register per-user Windows logon task '$TaskName' for '$ResolvedDataDir' on port $Port? [yes/no]"
     if ($confirm -notin @('yes', 'y', 'YES', 'Y')) {
       Write-Output 'Startup task registration cancelled.'
       return
@@ -199,13 +444,14 @@ switch ($Action) {
       '-ExecutionPolicy', 'Bypass',
       '-File', (Format-Win32Arg $PSCommandPath),
       '-Action', 'start',
+      '-DataDir', (Format-Win32Arg $ResolvedDataDir),
       '-Port', ([string]$Port)
     ) -join ' '
     $taskAction = New-ScheduledTaskAction -Execute $pwshExe -Argument $taskArgs
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
     Register-ScheduledTask -TaskName $TaskName -Action $taskAction -Trigger $trigger -Settings $settings -Force | Out-Null
-    Write-Output "Registered per-user startup task '$TaskName'."
+    Write-Output "Registered per-user startup task '$TaskName' for $ResolvedDataDir."
   }
   'remove-startup' {
     $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue

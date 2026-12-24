@@ -16,6 +16,8 @@ import type {
   ClientVendor,
   DirectoryListingRequest,
   DirectoryListingResponse,
+  InstallationIdentity,
+  InventoryScanState,
   McpConnectionTestResult,
   McpResourceContent,
   McpResourceDescriptor,
@@ -112,6 +114,38 @@ export class HostlineAgentClient {
 
   getSystemSnapshot() {
     return this.request<SystemSnapshot>('/api/v1/system');
+  }
+
+  getInstallationIdentity() {
+    return this.request<InstallationIdentity>('/api/v1/installation');
+  }
+
+  getInventory() {
+    return this.request<InventoryScanState>('/api/v1/inventory');
+  }
+
+  getInventoryStatus() {
+    return this.request<InventoryScanState>('/api/v1/inventory/status');
+  }
+
+  startInventoryScan(options?: { elevated?: boolean }) {
+    return this.request<InventoryScanState>('/api/v1/inventory/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ elevated: Boolean(options?.elevated) }),
+    });
+  }
+
+  cancelInventoryScan() {
+    return this.request<InventoryScanState>('/api/v1/inventory/cancel', {
+      method: 'POST',
+    });
+  }
+
+  syncInventory() {
+    return this.request<InventoryScanState>('/api/v1/inventory/sync', {
+      method: 'POST',
+    });
   }
 
   getVolumes() {

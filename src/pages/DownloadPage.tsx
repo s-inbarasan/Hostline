@@ -6,64 +6,56 @@ import { ServiceIcon } from '../components/ServiceIcon';
 import { CodeBlock } from '../components/CodeBlock';
 
 const LIFECYCLE_STAGES = [
-  { step: '01', stage: 'Download bootstrapper', detail: `Saves ${BRAND.installerFilename} locally without running silently.`, mode: 'Included' },
-  { step: '02', stage: 'Inspect Windows & arch', detail: 'Reads OS build and validates x64 or arm64 architecture.', mode: 'Included' },
-  { step: '03', stage: 'Enumerate disk metadata', detail: 'Lists drive letters, filesystems, and free space (no file crawl).', mode: 'Included' },
-  { step: '04', stage: 'Detect runtimes & Chrome', detail: 'Checks Node.js, Git, PowerShell 7, winget, and Google Chrome.', mode: 'Included' },
-  { step: '05', stage: 'Check port conflicts', detail: `Checks whether TCP port ${BRAND.defaultPort} is occupied by any listener; never stops an existing PID.`, mode: 'Included' },
-  { step: '06', stage: 'Display discovery results', detail: 'Prints every detected dependency, volume, and port status.', mode: 'Included' },
-  { step: '07', stage: 'Explain planned changes', detail: 'Lists exact directory paths, binding address, and zero-crawl scope.', mode: 'Included' },
-  { step: '08', stage: 'Explicit confirmation', detail: 'Exits cleanly with zero changes unless user types "yes".', mode: 'Included' },
-  { step: '09', stage: 'Download & verify binary', detail: 'Fetches signed archive and verifies SHA-256 checksum.', mode: 'Native release' },
-  { step: '10', stage: 'Install local agent', detail: `Extracts verified runtime to ${BRAND.installDirWindows}.`, mode: 'Native release' },
-  { step: '11', stage: 'Configure vault & roots', detail: 'Generates DPAPI-sealed tokens and empty directory allowlist.', mode: 'Native release' },
-  { step: '12', stage: 'Start & verify health', detail: 'Launches agent on loopback and polls /api/v1/health.', mode: 'Native release' },
-  { step: '13', stage: 'Open Chrome dashboard', detail: `Opens http://${BRAND.loopbackHost}:${BRAND.defaultPort} in Chrome.`, mode: 'Native release' },
-  { step: '14', stage: 'Optional Desktop shortcut', detail: 'Creates a shortcut only after a native agent is installed and its health check succeeds.', mode: 'Native release' },
+  { step: '01', stage: 'Download one-time setup', detail: `Saves ${BRAND.installerFilename} locally without executing anything from the browser.`, mode: 'Included' },
+  { step: '02', stage: 'Inspect Windows & arch', detail: 'Validates Windows 10 22H2+ / Windows 11 on x64 or arm64 with PowerShell 5.1+.', mode: 'Included' },
+  { step: '03', stage: 'Adaptive path discovery', detail: 'Probes LocalAppData -> AppData -> UserProfile -> Documents, rejecting reparse points.', mode: 'Included' },
+  { step: '04', stage: 'Detect Node.js & tools', detail: 'Checks Node.js >= 20, npm, Bun, Git, and winget; offers winget LTS install only if missing.', mode: 'Included' },
+  { step: '05', stage: 'Explicit confirmation', detail: 'Reviews exact target paths, loopback port, and exits cleanly unless user approves.', mode: 'Included' },
+  { step: '06', stage: 'Download & verify SHA-256', detail: 'Fetches pinned release ZIP and enforces SHA-256 checksum & Zip-Slip validation.', mode: 'Included' },
+  { step: '07', stage: 'Frozen install & checks', detail: 'Runs frozen-lockfile install, MCP integration suite, TypeScript checks, and production build.', mode: 'Included' },
+  { step: '08', stage: 'Automatic rollback guard', detail: 'Restores previous working source automatically if any post-promotion step fails.', mode: 'Included' },
+  { step: '09', stage: 'DPAPI secret vault', detail: 'Seals operator & per-client tokens in vault.dpapi.json without plaintext duplicates.', mode: 'Included' },
+  { step: '10', stage: 'Permanent Controller setup', detail: 'Installs hostline-controller.bat, hostline-uninstall.bat, and official hostline.ico.', mode: 'Included' },
+  { step: '11', stage: 'Desktop "Hostline" shortcut', detail: 'Creates a single idempotent Desktop shortcut pointing to hostline-controller.bat.', mode: 'Included' },
+  { step: '12', stage: 'Controller & Scan & Sync', detail: 'Start/stop agent, run 12-step verified updates, or Scan & Sync tools across drives anytime.', mode: 'Included' },
 ];
 
 const SAMPLE_DISCOVERY_LOG = `  +--------------------------------------------------------------------+
-  |  Hostline Windows Setup                            v0.4.2-preview  |
-  |  Local-first desktop orchestration bootstrapper                    |
+  |  Hostline One-Time Windows Setup                          v0.5.0  |
+  |  Permanent Desktop Controller, SHA-256 verification, rollback      |
   +--------------------------------------------------------------------+
 
-  [1/7] Operating system and architecture
+  [1/8] Inspecting Windows, install paths, download tools, and dependencies
   ----------------------------------------------------------------------
-    System       : Microsoft Windows 11 Pro (Build 26100)
-    Architecture : x64
-    Account      : DEV-WS-04\\m.henderson
-    Session mode : Standard user (recommended)
-    Target path  : C:\\Users\\m.henderson\\AppData\\Local\\Hostline
+    System         : Microsoft Windows 11 Pro (Build 26100, x64)
+    Session mode   : Standard user (recommended)
+    PowerShell     : OK            5.1.26100
+    curl.exe       : OK            8.9.1
+    Downloader     : curl.exe
 
-  [2/7] Storage volumes (metadata only - no personal files scanned)
-  ----------------------------------------------------------------------
-    C:  Windows OS        NTFS      931.5 GB total    546.9 GB free
-    D:  Workspaces        NTFS     1863.0 GB total   1030.3 GB free
-
-  [3/7] Dependency inspection and version checks
-  ----------------------------------------------------------------------
     Node.js        : OK            22.12.0 (satisfies >= 20.0.0)
+    npm            : OK            10.9.0
+    Bun            : OK            1.2.4
     winget         : OK            1.9.25200
     Git            : OK            2.47.1
-    PowerShell 7   : OK            7.4.6
-    VS Code        : OK            1.96.2
-    Docker         : OPTIONAL      (not installed)
-    Google Chrome  : OK            C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe
 
-  [4/7] Checking TCP port ownership (48721)
+    [OK] TCP port 48721 is currently free.
+
+  Install location discovery (read-only):
+    - LocalAppData : ELIGIBLE (C:\\Users\\m.henderson\\AppData\\Local\\Hostline)
+    - AppData      : ELIGIBLE (C:\\Users\\m.henderson\\AppData\\Roaming\\Hostline)
+    - UserProfile  : ELIGIBLE (C:\\Users\\m.henderson\\Hostline)
+    - Documents    : ELIGIBLE (C:\\Users\\m.henderson\\Documents\\Hostline)
+
+  [3/8] Review planned installation actions
   ----------------------------------------------------------------------
-    [OK] No listener currently owns TCP port 48721.
+    Release ref     : v0.5.0 (tag)
+    Install mode    : FRESH installation (adaptive write-verified selection)
+    Controller      : C:\\Users\\m.henderson\\AppData\\Local\\Hostline\\hostline-controller.bat
+    Desktop link    : Hostline.lnk (with official Hostline icon)
+    Loopback URL    : http://127.0.0.1:48721
 
-  [5/7] Review planned changes before continuing
-  ----------------------------------------------------------------------
-    Directories to prepare : C:\\Users\\m.henderson\\AppData\\Local\\Hostline
-                             (bin, config, logs, backups)
-    Local dashboard URL    : http://127.0.0.1:48721
-    Remote tunnel          : DISABLED by default
-    Initial allowed roots  : NONE (0 directories exposed)
-    Personal files scanned : NONE
-
-  Proceed with Hostline directory setup? [yes/no]: _`;
+  Proceed with directory verification, download, SHA-256 check, and setup? [yes/no]: _`;
 
 export function DownloadPage() {
   const [downloadState, setDownloadState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
@@ -186,11 +178,11 @@ export function DownloadPage() {
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" strokeWidth={1.75} />
                 <div className="text-xs leading-relaxed text-ink-muted">
                   <span className="font-semibold text-ink">Honest runtime boundary:</span> This
-                  website cannot execute Windows scripts or install background services from the
-                  browser. The downloadable <code className="font-mono text-ink">{BRAND.installerFilename}</code>{' '}
-                  in version <code className="font-mono text-ink">{BRAND.version}</code> performs safe
-                  local discovery and stops before fetching signed native binaries (which will be
-                  distributed with release checksums).
+                  website cannot execute Windows scripts directly from the browser. Run{' '}
+                  <code className="font-mono text-ink">{BRAND.installerFilename}</code> once locally
+                  to inspect your system, verify checksums, register the permanent{' '}
+                  <strong className="text-ink">Hostline</strong> Desktop Controller, and seal your
+                  local credentials inside the Windows DPAPI vault.
                 </div>
               </div>
             </div>
@@ -247,10 +239,10 @@ export function DownloadPage() {
       <section className="border-b border-line py-16">
         <div className="mx-auto max-w-6xl px-6">
           <h2 className="font-display text-xl font-semibold text-ink sm:text-2xl">
-            Planned 14-step installation lifecycle
+            12-step one-time setup &amp; Desktop Controller workflow
           </h2>
           <p className="mt-2 max-w-2xl text-sm text-ink-muted">
-            The preview asks before preparing its workspace. Native release steps remain planned and are not active in this build.
+            Install once using adaptive per-user path discovery and manage start, stop, updates, and Global Scan &amp; Sync from the registered Desktop Controller.
           </p>
 
           <div className="mt-8 overflow-x-auto rounded-lg border border-line">

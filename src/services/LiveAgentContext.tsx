@@ -7,6 +7,8 @@ import type {
   AuditEntry,
   ClientConnection,
   ConnectionState,
+  InstallationIdentity,
+  InventoryScanState,
   McpConnectionTestResult,
   McpResourceDescriptor,
   McpServerIdentity,
@@ -14,6 +16,8 @@ import type {
   OpenLocationRequest,
   OpenLocationResult,
   SecurityPolicy,
+  StorageVolume,
+  SystemSnapshot,
   ToolCallRecord,
 } from '../../packages/protocol';
 import { BRAND } from '../config/brand';
@@ -33,6 +37,10 @@ interface LiveAgentContextValue {
   disconnect: () => void;
   refreshAll: () => Promise<void>;
   identity: McpServerIdentity | null;
+  installation: InstallationIdentity | null;
+  system: SystemSnapshot | null;
+  volumes: StorageVolume[];
+  inventory: InventoryScanState | null;
   clients: ClientConnection[];
   tools: McpToolDefinition[];
   resources: McpResourceDescriptor[];
@@ -49,6 +57,10 @@ interface LiveAgentContextValue {
   cancelToolCall: (requestId: string) => Promise<void>;
   openConfigLocation: (targetId: OpenLocationRequest['targetId']) => Promise<OpenLocationResult | null>;
   readResource: (uri: string) => Promise<{ mimeType: string; text: string } | null>;
+  startInventoryScan: (opts?: { elevatedScan?: boolean }) => Promise<void>;
+  cancelInventoryScan: () => Promise<void>;
+  syncInventory: () => Promise<void>;
+  refreshInventory: () => Promise<void>;
   notices: LiveNotice[];
   dismissNotice: (id: string) => void;
 }
@@ -67,6 +79,10 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
   const [connectionState, setConnectionState] = useState<ConnectionState>('offline');
   const [lastError, setLastError] = useState<string | null>(null);
   const [identity, setIdentity] = useState<McpServerIdentity | null>(null);
+  const [installation, setInstallation] = useState<InstallationIdentity | null>(null);
+  const [system, setSystem] = useState<SystemSnapshot | null>(null);
+  const [volumes, setVolumes] = useState<StorageVolume[]>([]);
+  const [inventory, setInventory] = useState<InventoryScanState | null>(null);
   const [clients, setClients] = useState<ClientConnection[]>([]);
   const [tools, setTools] = useState<McpToolDefinition[]>([]);
   const [resources, setResources] = useState<McpResourceDescriptor[]>([]);
@@ -156,12 +172,45 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
     } else if (event.type === 'audit.appended') {
       const entry = event.payload as AuditEntry;
       setAudit((prev) => [entry, ...prev].slice(0, 150));
+    } else if (
+      event.type === 'inventory.scan.started' ||
+      event.type === 'inventory.scan.progress' ||
+      event.type === 'inventory.scan.completed' ||
+      event.type === 'inventory.scan.cancelled' ||
+      event.type === 'inventory.scan.failed' ||
+      event.type === 'inventory.synced'
+    ) {
+      const state = event.payload as InventoryScanState;
+      setInventory(state);
+      if (event.type === 'inventory.scan.completed' || event.type === 'inventory.synced') {
+        pushNotice('ok', 'System tool scan & sync completed.');
+      } else if (event.type === 'inventory.scan.failed') {
+        pushNotice('err', state.errorMessage || 'System tool scan failed.');
+      }
     }
   }, [pushNotice]);
 
   const refreshAllWithClient = useCallback(async (activeClient: HostlineAgentClient) => {
-    const [idRes, cliRes, toolsRes, resRes, apprRes, actRes, polRes, audRes, logRes] = await Promise.all([
+    const [
+      idRes,
+      installRes,
+      sysRes,
+      volRes,
+      invRes,
+      cliRes,
+      toolsRes,
+      resRes,
+      apprRes,
+      actRes,
+      polRes,
+      audRes,
+      logRes,
+    ] = await Promise.all([
       activeClient.getServerIdentity(),
+      activeClient.getInstallationIdentity(),
+      activeClient.getSystemSnapshot(),
+      activeClient.getVolumes(),
+      activeClient.getInventory(),
       activeClient.listClients(),
       activeClient.listTools(),
       activeClient.listMcpResources(),
@@ -179,6 +228,10 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
     }
 
     setIdentity(idRes.data);
+    if (installRes.ok) setInstallation(installRes.data);
+    if (sysRes.ok) setSystem(sysRes.data);
+    if (volRes.ok) setVolumes(volRes.data);
+    if (invRes.ok) setInventory(invRes.data);
     if (cliRes.ok) setClients(cliRes.data);
     if (toolsRes.ok) setTools(toolsRes.data);
     if (resRes.ok) setResources(resRes.data);
@@ -251,6 +304,10 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
     setConnectionState('offline');
     setLastError(null);
     setIdentity(null);
+    setInstallation(null);
+    setSystem(null);
+    setVolumes([]);
+    setInventory(null);
     setClients([]);
     setTools([]);
     setResources([]);
@@ -369,6 +426,50 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
     [client, pushNotice]
   );
 
+  const refreshInventory = useCallback(async () => {
+    if (!client) return;
+    const res = await client.getInventory();
+    if (res.ok) setInventory(res.data);
+  }, [client]);
+
+  const startInventoryScan = useCallback(
+    async (opts?: { elevatedScan?: boolean }) => {
+      if (!client) return;
+      const res = await client.startInventoryScan({ elevated: Boolean(opts?.elevatedScan) });
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        return;
+      }
+      setInventory(res.data);
+      pushNotice('info', opts?.elevatedScan ? 'Started UAC scan-only inventory pass.' : 'Started system tool scan.');
+    },
+    [client, pushNotice]
+  );
+
+  const cancelInventoryScan = useCallback(async () => {
+    if (!client) return;
+    const res = await client.cancelInventoryScan();
+    if (!res.ok) {
+      pushNotice('err', res.error.message);
+      return;
+    }
+    setInventory(res.data);
+    pushNotice('info', 'Cancelled running system scan.');
+  }, [client, pushNotice]);
+
+  const syncInventory = useCallback(async () => {
+    if (!client) return;
+    const res = await client.syncInventory();
+    if (!res.ok) {
+      pushNotice('err', res.error.message);
+      return;
+    }
+    setInventory(res.data);
+    const volRes = await client.getVolumes();
+    if (volRes.ok) setVolumes(volRes.data);
+    pushNotice('ok', 'Scanned system tools and synced dashboard inventory.');
+  }, [client, pushNotice]);
+
   return (
     <LiveAgentContext.Provider
       value={{
@@ -380,6 +481,10 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
         disconnect,
         refreshAll,
         identity,
+        installation,
+        system,
+        volumes,
+        inventory,
         clients,
         tools,
         resources,
@@ -396,6 +501,10 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
         cancelToolCall,
         openConfigLocation,
         readResource,
+        startInventoryScan,
+        cancelInventoryScan,
+        syncInventory,
+        refreshInventory,
         notices,
         dismissNotice,
       }}

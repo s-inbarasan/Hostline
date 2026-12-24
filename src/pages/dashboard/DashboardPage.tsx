@@ -1,53 +1,69 @@
-import type { ComponentType } from 'react';
-import { useParams } from 'react-router-dom';
-import { PreviewProvider } from '../../services/PreviewContext';
+import { useNavigate, useParams } from 'react-router-dom';
+import { BRAND } from '../../config/brand';
+import { PreviewProvider, usePreview } from '../../services/PreviewContext';
 import { DashboardLayout } from './DashboardLayout';
-import { OverviewSection } from './sections/OverviewSection';
-import { SystemDiscoverySection } from './sections/SystemDiscoverySection';
-import { DrivesStorageSection } from './sections/DrivesStorageSection';
-import { FilesystemSection } from './sections/FilesystemSection';
-import { TerminalSection } from './sections/TerminalSection';
-import { McpConnectionsSection } from './sections/McpConnectionsSection';
-import { McpToolsSection } from './sections/McpToolsSection';
-import { ClientsSection } from './sections/ClientsSection';
-import { ProcessesSection } from './sections/ProcessesSection';
-import { ActivitySection } from './sections/ActivitySection';
-import { SecurityPermissionsSection } from './sections/SecurityPermissionsSection';
-import { NetworkTunnelSection } from './sections/NetworkTunnelSection';
-import { ConfigurationSection } from './sections/ConfigurationSection';
-import { LogsDiagnosticsSection } from './sections/LogsDiagnosticsSection';
-import { UpdatesMaintenanceSection } from './sections/UpdatesMaintenanceSection';
-import { BackupUninstallSection } from './sections/BackupUninstallSection';
+import { UnifiedDashboardViews, normalizeSectionSlug } from './UnifiedDashboardViews';
 
-const SECTION_MAP: Record<string, ComponentType> = {
-  overview: OverviewSection,
-  system: SystemDiscoverySection,
-  storage: DrivesStorageSection,
-  filesystem: FilesystemSection,
-  terminals: TerminalSection,
-  'mcp-connections': McpConnectionsSection,
-  tools: McpToolsSection,
-  clients: ClientsSection,
-  processes: ProcessesSection,
-  activity: ActivitySection,
-  security: SecurityPermissionsSection,
-  network: NetworkTunnelSection,
-  configuration: ConfigurationSection,
-  logs: LogsDiagnosticsSection,
-  updates: UpdatesMaintenanceSection,
-  backup: BackupUninstallSection,
-};
+function PreviewDashboardInner({ sectionSlug }: { sectionSlug?: string }) {
+  const navigate = useNavigate();
+  const preview = usePreview();
+  const activeSection = normalizeSectionSlug(sectionSlug);
+
+  return (
+    <DashboardLayout activeSection={activeSection}>
+      <UnifiedDashboardViews
+        mode="preview"
+        activeSection={activeSection}
+        onNavigate={(next) => navigate(next === 'home' ? '/html-dev' : `/html-dev/${next}`)}
+        baseUrl={`http://${BRAND.loopbackHost}:${BRAND.defaultPort}`}
+        identity={null}
+        installation={preview.installation}
+        system={preview.system}
+        volumes={preview.volumes}
+        inventory={preview.inventory}
+        clients={preview.clients}
+        tools={preview.tools}
+        resources={[]}
+        approvals={preview.approvals}
+        toolCalls={preview.toolCalls}
+        policy={preview.policy}
+        network={preview.network}
+        roots={preview.roots}
+        processes={preview.processes}
+        audit={preview.audit}
+        logs={preview.logs}
+        connectionTests={preview.connectionTests}
+        configJson={preview.configJson}
+        onDecideApproval={preview.decideApproval}
+        onSimulateApproval={preview.simulateApprovalRequest}
+        onTestClient={preview.testClientConnection}
+        onRotateClientToken={preview.rotateClientToken}
+        onUpdateClientStatus={preview.updateClientStatus}
+        onOpenLocation={() =>
+          preview.pushNotice(
+            'info',
+            'Preview sandbox cannot open folders on your computer. Connect your live local agent at /live.'
+          )
+        }
+        onCancelToolCall={preview.cancelToolCall}
+        onScanAndSync={(opts) => preview.startInventoryScan(opts)}
+        onCancelScan={preview.cancelInventoryScan}
+        onAddRoot={preview.addRoot}
+        onRemoveRoot={preview.removeRoot}
+        onToggleRootAccess={preview.toggleRootAccess}
+        onTerminateProcess={preview.terminateProcess}
+        onUpdatePolicy={preview.updatePolicy}
+        onSaveConfigJson={preview.saveConfigJson}
+      />
+    </DashboardLayout>
+  );
+}
 
 export function DashboardPage() {
   const { section } = useParams<{ section?: string }>();
-  const activeKey = section && SECTION_MAP[section] ? section : 'overview';
-  const ActiveSection = SECTION_MAP[activeKey];
-
   return (
     <PreviewProvider>
-      <DashboardLayout activeSection={activeKey}>
-        <ActiveSection />
-      </DashboardLayout>
+      <PreviewDashboardInner sectionSlug={section} />
     </PreviewProvider>
   );
 }

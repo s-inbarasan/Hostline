@@ -10,7 +10,10 @@
     "clean": "node --input-type=commonjs -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "typecheck": "tsc --noEmit",
     "agent": "node agent/hostline-agent.mjs",
-    "test:mcp": "node tests/mcp-integration.test.mjs"
+    "test:mcp": "node tests/mcp-integration.test.mjs",
+    "test:installer": "node tests/installer-path-selection.test.mjs",
+    "test:inventory": "node tests/inventory-engine.test.mjs",
+    "test": "node tests/mcp-integration.test.mjs && node tests/installer-path-selection.test.mjs && node tests/inventory-engine.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

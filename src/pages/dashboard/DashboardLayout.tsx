@@ -1,65 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { Link, NavLink } from 'react-router-dom';
-import {
-  Activity,
-  Archive,
-  Cpu,
-  FileText,
-  FolderTree,
-  HardDrive,
-  LayoutDashboard,
-  Lock,
-  Menu,
-  Network,
-  Plug,
-  RefreshCw,
-  ScrollText,
-  Sliders,
-  Terminal,
-  Wrench,
-  X,
-} from 'lucide-react';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Menu, X } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
+import { ScanSyncBanner, ScanSyncHeaderControl } from '../../components/ScanSyncBar';
 import { ThemeToggle } from '../../components/ThemeToggle';
 import { usePreview } from '../../services/PreviewContext';
 import { BRAND } from '../../config/brand';
-
-export interface DashboardNavItem {
-  id: string;
-  label: string;
-  group: 'Monitor' | 'Orchestrate' | 'System';
-  icon: typeof LayoutDashboard;
-}
-
-export const DASHBOARD_NAV: DashboardNavItem[] = [
-  { id: 'overview', label: 'Overview', group: 'Monitor', icon: LayoutDashboard },
-  { id: 'system', label: 'System discovery', group: 'Monitor', icon: Cpu },
-  { id: 'storage', label: 'Drives & storage', group: 'Monitor', icon: HardDrive },
-  { id: 'filesystem', label: 'Filesystem explorer', group: 'Monitor', icon: FolderTree },
-  { id: 'terminals', label: 'Terminal sessions', group: 'Orchestrate', icon: Terminal },
-  { id: 'mcp-connections', label: 'MCP connections', group: 'Orchestrate', icon: Plug },
-  { id: 'tools', label: 'MCP tool registry', group: 'Orchestrate', icon: Wrench },
-  { id: 'clients', label: 'AI client connections', group: 'Orchestrate', icon: Network },
-  { id: 'processes', label: 'Process & PID manager', group: 'Orchestrate', icon: Activity },
-  { id: 'activity', label: 'Tool-call activity', group: 'Orchestrate', icon: ScrollText },
-  { id: 'security', label: 'Security & permissions', group: 'System', icon: Lock },
-  { id: 'network', label: 'Network & tunnel', group: 'System', icon: Network },
-  { id: 'configuration', label: 'Configuration', group: 'System', icon: Sliders },
-  { id: 'logs', label: 'Logs & diagnostics', group: 'System', icon: FileText },
-  { id: 'updates', label: 'Updates & maintenance', group: 'System', icon: RefreshCw },
-  { id: 'backup', label: 'Backup & uninstall', group: 'System', icon: Archive },
-];
-
-const GROUPS: DashboardNavItem['group'][] = ['Monitor', 'Orchestrate', 'System'];
+import { UNIFIED_NAV_ITEMS, type UnifiedSectionId } from './UnifiedDashboardViews';
 
 export function DashboardLayout({
   activeSection,
   children,
 }: {
-  activeSection: string;
+  activeSection: UnifiedSectionId;
   children: React.ReactNode;
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const navigate = useNavigate();
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -81,11 +38,14 @@ export function DashboardLayout({
     reconnect,
     agentRunning,
     startSimulatedAgent,
+    inventory,
+    startInventoryScan,
+    cancelInventoryScan,
     notices,
     dismissNotice,
   } = usePreview();
 
-  const currentItem = DASHBOARD_NAV.find((i) => i.id === activeSection) ?? DASHBOARD_NAV[0];
+  const currentItem = UNIFIED_NAV_ITEMS.find((i) => i.id === activeSection) ?? UNIFIED_NAV_ITEMS[0];
 
   const statusTone =
     connectionState === 'online'
@@ -112,7 +72,6 @@ export function DashboardLayout({
 
   return (
     <div className="flex min-h-screen bg-surface text-ink">
-      {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-40 bg-black/40 lg:hidden"
@@ -121,7 +80,7 @@ export function DashboardLayout({
         />
       )}
 
-      {/* Sidebar */}
+      {/* Clean 7-Section Sidebar */}
       <aside
         className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-line bg-canvas transition-transform duration-200 lg:static lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
@@ -142,34 +101,33 @@ export function DashboardLayout({
         </div>
 
         <nav className="hl-scroll flex-1 overflow-y-auto px-3 py-4" aria-label="Dashboard sections">
-          {GROUPS.map((group) => (
-            <div key={group} className="mb-5 last:mb-0">
-              <p className="mb-1.5 px-2.5 text-[11px] font-medium text-ink-subtle">{group}</p>
-              <div className="space-y-0.5">
-                {DASHBOARD_NAV.filter((i) => i.group === group).map(({ id, label, icon: Icon }) => {
-                  const to = id === 'overview' ? '/html-dev' : `/html-dev/${id}`;
-                  return (
-                    <NavLink
-                      key={id}
-                      to={to}
-                      end={id === 'overview'}
-                      onClick={() => setSidebarOpen(false)}
-                      className={({ isActive }) =>
-                        `flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                          isActive
-                            ? 'bg-accent-soft text-accent'
-                            : 'text-ink-muted hover:bg-surface hover:text-ink'
-                        }`
-                      }
-                    >
-                      <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                      <span className="truncate">{label}</span>
-                    </NavLink>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+          <p className="mb-2 px-2.5 text-[11px] font-medium text-ink-subtle">Workspace</p>
+          <div className="space-y-1">
+            {UNIFIED_NAV_ITEMS.map(({ id, label, subtitle, icon: Icon }) => {
+              const to = id === 'home' ? '/html-dev' : `/html-dev/${id}`;
+              return (
+                <NavLink
+                  key={id}
+                  to={to}
+                  end={id === 'home'}
+                  onClick={() => setSidebarOpen(false)}
+                  className={() =>
+                    `flex items-start gap-2.5 rounded-md px-2.5 py-2 text-xs transition-colors ${
+                      activeSection === id
+                        ? 'bg-accent-soft text-accent font-medium'
+                        : 'text-ink-muted hover:bg-surface hover:text-ink'
+                    }`
+                  }
+                >
+                  <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                  <div className="min-w-0">
+                    <p className="truncate leading-tight">{label}</p>
+                    <p className="truncate text-[10px] font-normal text-ink-subtle">{subtitle}</p>
+                  </div>
+                </NavLink>
+              );
+            })}
+          </div>
         </nav>
 
         <div className="border-t border-line px-4 py-3 text-[11px] text-ink-subtle">
@@ -180,12 +138,9 @@ export function DashboardLayout({
             </Link>
           </div>
           <p className="mt-1 font-mono text-[10px]">
-            {BRAND.loopbackHost}:{BRAND.defaultPort} (mock)
+            {BRAND.loopbackHost}:{BRAND.defaultPort} (sample data)
           </p>
-          <Link
-            to="/live"
-            className="mt-2 inline-block font-medium text-ink hover:underline"
-          >
+          <Link to="/live" className="mt-2 inline-block font-medium text-ink hover:underline">
             Connect live local agent →
           </Link>
         </div>
@@ -193,7 +148,6 @@ export function DashboardLayout({
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Bar */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-line bg-canvas px-3 sm:gap-4 sm:px-4 lg:px-6">
           <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
@@ -213,17 +167,24 @@ export function DashboardLayout({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+            <ScanSyncHeaderControl
+              inventory={inventory}
+              disabled={connectionState !== 'online' || !agentRunning}
+              onScanAndSync={() => startInventoryScan()}
+              onCancelScan={cancelInventoryScan}
+            />
+
             <span className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${statusTone}`}>
               <span className={`h-2 w-2 rounded-full ${statusDot}`} />
-              <span className="hidden sm:inline">{statusLabel}</span>
+              <span className="hidden md:inline">{statusLabel}</span>
             </span>
 
             <select
               aria-label="Simulate connection state"
               value={connectionState}
               onChange={(e) => setConnectionState(e.target.value as typeof connectionState)}
-              className="max-w-[116px] rounded-md border border-line bg-surface px-2 py-1.5 text-xs text-ink focus:border-accent focus:outline-none sm:max-w-none sm:px-2.5 sm:py-1"
+              className="max-w-[104px] rounded-md border border-line bg-surface px-2 py-1 text-xs text-ink focus:border-accent focus:outline-none sm:max-w-none sm:px-2.5"
             >
               <option value="online">Sim: Online</option>
               <option value="reconnecting">Sim: Reconnecting</option>
@@ -235,7 +196,6 @@ export function DashboardLayout({
           </div>
         </header>
 
-        {/* Preview isolation notice bar */}
         <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-line bg-surface-subtle px-3 py-1.5 text-[11px] text-ink-muted sm:gap-2 sm:px-4 lg:px-6">
           <span>
             Isolated sample preview — no host files, commands, or AI services are accessed.
@@ -245,7 +205,13 @@ export function DashboardLayout({
           </span>
         </div>
 
-        {/* Simulated Connection-Loss / Error Banner */}
+        <ScanSyncBanner
+          inventory={inventory}
+          onScanAndSync={() => startInventoryScan()}
+          onElevatedScan={() => startInventoryScan({ elevatedScan: true })}
+          onOpenToolsTab={() => navigate('/html-dev/tools')}
+        />
+
         {connectionState !== 'online' && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-canvas px-4 py-3 text-xs lg:px-6">
             <div className="flex items-center gap-2.5">
@@ -282,7 +248,6 @@ export function DashboardLayout({
           </div>
         )}
 
-        {/* Toast Notices */}
         {notices.length > 0 && (
           <div className="fixed inset-x-3 bottom-3 z-50 flex flex-col gap-2 sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-full sm:max-w-sm">
             {notices.map((n) => (
@@ -304,7 +269,6 @@ export function DashboardLayout({
           </div>
         )}
 
-        {/* Viewport Content */}
         <main className="mx-auto w-full max-w-[1400px] min-w-0 flex-1 p-3 sm:p-4 lg:p-6">{children}</main>
       </div>
     </div>

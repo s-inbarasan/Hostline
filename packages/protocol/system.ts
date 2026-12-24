@@ -45,3 +45,129 @@ export interface StorageVolume {
   writeSpeedMBps: number;
   allowlistedRootCount: number;
 }
+
+export type ToolInventoryCategory =
+  | 'runtime'
+  | 'package-manager'
+  | 'vcs'
+  | 'shell'
+  | 'compiler'
+  | 'sdk'
+  | 'container'
+  | 'media'
+  | 'browser'
+  | 'editor'
+  | 'custom';
+
+export type ToolInventorySource =
+  | 'path'
+  | 'registry'
+  | 'program-files'
+  | 'appdata'
+  | 'env-var'
+  | 'drive-scan'
+  | 'well-known'
+  | 'custom'
+  | 'unavailable';
+
+export interface ToolRegistryDefinition {
+  id: string;
+  displayName: string;
+  category: ToolInventoryCategory;
+  description: string;
+  executables: string[];
+  versionArgs?: string[];
+  versionRegex?: string;
+  envVars?: string[];
+  windowsProgramFilesPaths?: string[];
+  windowsLocalAppDataPaths?: string[];
+  windowsAppDataPaths?: string[];
+  windowsRegistryDisplayPatterns?: string[];
+  requiredDependencies?: string[];
+  capabilities?: string[];
+  minVersion?: string;
+  recommended?: boolean;
+  custom?: boolean;
+}
+
+export interface DiscoveredToolRecord {
+  id: string;
+  displayName: string;
+  category: ToolInventoryCategory;
+  description: string;
+  version: string | null;
+  executablePath: string | null;
+  allDetectedPaths: string[];
+  source: ToolInventorySource;
+  available: boolean;
+  compatible: boolean;
+  minVersion?: string;
+  requiredDependencies: string[];
+  capabilities: string[];
+  usableByCurrentUser: boolean;
+  requiresAdditionalPermissions: boolean;
+  recommended: boolean;
+  custom?: boolean;
+  notes?: string;
+}
+
+export interface SkippedLocationRecord {
+  path: string;
+  reason: string;
+  code: 'ACCESS_DENIED' | 'REPARSE_POINT' | 'NOT_FOUND' | 'IO_ERROR' | 'DEPTH_LIMIT';
+  requiresElevation: boolean;
+}
+
+export interface InventoryDriveInfo {
+  name: string;
+  label: string;
+  driveType: string;
+  filesystem: string;
+  totalBytes: number;
+  freeBytes: number;
+  accessible: boolean;
+  skippedReason?: string;
+}
+
+export interface InventorySyncDiff {
+  newlyInstalled: string[];
+  updated: Array<{ id: string; displayName: string; from: string | null; to: string | null }>;
+  missing: string[];
+  unavailable: string[];
+  alreadyAvailable: string[];
+}
+
+export interface InventoryScanState {
+  scanId: string | null;
+  status: 'idle' | 'scanning' | 'completed' | 'cancelled' | 'error' | 'interrupted';
+  partial: boolean;
+  stale: boolean;
+  cacheRestored: boolean;
+  elevationUsed: boolean;
+  startedAt: string | null;
+  completedAt: string | null;
+  lastSyncedAt: string | null;
+  progressPercent: number;
+  currentPhase: string;
+  drivesInspected: InventoryDriveInfo[];
+  locationsScanned: number;
+  skippedLocations: SkippedLocationRecord[];
+  tools: DiscoveredToolRecord[];
+  customRegistryLoaded: number;
+  diff: InventorySyncDiff;
+  errorMessage?: string;
+}
+
+export interface InstallationIdentity {
+  version: string;
+  installRoot: string;
+  sourceDir: string | null;
+  configDir: string;
+  configFile: string;
+  vaultFile: string;
+  logsDir: string;
+  controllerPath: string | null;
+  shortcutPath: string | null;
+  port: number;
+}
+

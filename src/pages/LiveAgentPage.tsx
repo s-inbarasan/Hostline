@@ -1,421 +1,375 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { LogOut, RefreshCw, X } from 'lucide-react';
+import { LogOut, Menu, RefreshCw, X } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { CodeBlock } from '../components/CodeBlock';
+import { ScanSyncBanner, ScanSyncHeaderControl } from '../components/ScanSyncBar';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { BRAND } from '../config/brand';
 import { LiveAgentProvider, useLiveAgent } from '../services/LiveAgentContext';
-import { McpConnectionsView } from './dashboard/sections/McpConnectionsSection';
+import {
+  UNIFIED_NAV_ITEMS,
+  UnifiedDashboardViews,
+  type UnifiedSectionId,
+} from './dashboard/UnifiedDashboardViews';
 
 function LiveAgentConsoleInner() {
-  const {
-    baseUrl,
-    connectionState,
-    lastError,
-    connect,
-    disconnect,
-    refreshAll,
-    identity,
-    clients,
-    resources,
-    approvals,
-    toolCalls,
-    policy,
-    audit,
-    logs,
-    connectionTests,
-    decideApproval,
-    testClientConnection,
-    updateClientStatus,
-    rotateClientToken,
-    cancelToolCall,
-    openConfigLocation,
-    readResource,
-    notices,
-    dismissNotice,
-  } = useLiveAgent();
-
-  const [urlInput, setUrlInput] = useState(baseUrl);
+  const live = useLiveAgent();
+  const [urlInput, setUrlInput] = useState(live.baseUrl);
   const [tokenInput, setTokenInput] = useState('');
   const [csrfInput, setCsrfInput] = useState('');
   const [connecting, setConnecting] = useState(false);
-  const [activeTab, setActiveTab] = useState<'connections' | 'activity' | 'audit' | 'logs'>('connections');
+  const [activeSection, setActiveSection] = useState<UnifiedSectionId>('home');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const isOnline = connectionState === 'online';
+  const isOnline = live.connectionState === 'online';
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [sidebarOpen]);
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     setConnecting(true);
     try {
-      await connect({ baseUrl: urlInput, operatorToken: tokenInput, csrfToken: csrfInput });
+      await live.connect({ baseUrl: urlInput, operatorToken: tokenInput, csrfToken: csrfInput });
     } finally {
       setConnecting(false);
     }
   };
 
+  const currentNav = UNIFIED_NAV_ITEMS.find((i) => i.id === activeSection) ?? UNIFIED_NAV_ITEMS[0];
+
   return (
-    <div className="min-h-screen bg-surface text-ink">
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-canvas px-4 lg:px-6">
-        <div className="flex min-w-0 items-center gap-3">
-          <Link to="/" className="shrink-0">
-            <BrandLogo size="sm" />
-          </Link>
-          <span className="hidden text-xs text-ink-subtle sm:inline">/</span>
-          <span className="truncate font-display text-sm font-semibold text-ink">
-            Live local agent
-          </span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted whitespace-nowrap">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                connectionState === 'online'
-                  ? 'bg-status-ok'
-                  : connectionState === 'reconnecting'
-                    ? 'bg-status-warn'
-                    : 'bg-status-err'
-              }`}
-            />
-            <span className="hidden sm:inline">
-              {connectionState === 'online'
-                ? 'Connected (SSE)'
-                : connectionState === 'reconnecting'
-                  ? 'Reconnecting'
-                  : connectionState === 'error'
-                    ? 'Error'
-                    : 'Offline'}
-            </span>
-          </span>
-
-          {isOnline && (
-            <>
-              <button
-                type="button"
-                onClick={() => void refreshAll()}
-                className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Refresh</span>
-              </button>
-              <button
-                type="button"
-                onClick={disconnect}
-                className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Disconnect</span>
-              </button>
-            </>
-          )}
-
-          <ThemeToggle compact />
-        </div>
-      </header>
-
-      <div className="border-b border-line bg-surface-subtle px-4 py-1.5 text-[11px] text-ink-muted lg:px-6">
-        <span>
-          Real loopback mode — connects directly to your running Hostline agent with zero mock fallback. Operator tokens stay in memory only.
-        </span>
-      </div>
-
-      {notices.length > 0 && (
-        <div className="fixed inset-x-3 bottom-3 z-50 flex flex-col gap-2 sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-full sm:max-w-sm">
-          {notices.map((n) => (
-            <div
-              key={n.id}
-              className="flex items-start justify-between gap-3 rounded-md border border-line-strong bg-canvas px-3.5 py-2.5 text-xs shadow-lg"
-            >
-              <span className="leading-relaxed text-ink">{n.text}</span>
-              <button
-                type="button"
-                onClick={() => dismissNotice(n.id)}
-                aria-label="Dismiss notification"
-                className="text-ink-subtle hover:text-ink"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
-        </div>
+    <div className="flex min-h-screen bg-surface text-ink">
+      {/* Sidebar when connected */}
+      {isOnline && sidebarOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
       )}
 
-      <main className="mx-auto max-w-[1400px] p-4 lg:p-6">
-        {!isOnline ? (
-          <div className="mx-auto max-w-2xl space-y-6">
-            <section className="rounded-lg border border-line bg-canvas p-5 sm:p-6">
-              <h1 className="font-display text-lg font-semibold text-ink">
-                Connect to your local Hostline agent
-              </h1>
-              <p className="mt-1.5 text-xs leading-relaxed text-ink-muted">
-                This console communicates directly with <code className="font-mono">{BRAND.loopbackHost}:{BRAND.defaultPort}</code> over authenticated HTTP and SSE. No sample data is shown when offline.
-              </p>
-
-              {lastError && (
-                <div className="mt-4 rounded-md border border-line-strong bg-surface p-3 text-xs text-status-err">
-                  {lastError}
-                </div>
-              )}
-
-              <form onSubmit={handleConnect} className="mt-5 space-y-4">
-                <div>
-                  <label className="block text-xs font-medium text-ink" htmlFor="hl-agent-url">
-                    Loopback agent URL
-                  </label>
-                  <input
-                    id="hl-agent-url"
-                    type="text"
-                    required
-                    value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
-                    placeholder={`http://${BRAND.loopbackHost}:${BRAND.defaultPort}`}
-                    className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-ink" htmlFor="hl-op-token">
-                    Operator Bearer token
-                  </label>
-                  <input
-                    id="hl-op-token"
-                    type="password"
-                    required
-                    autoComplete="off"
-                    value={tokenInput}
-                    onChange={(e) => setTokenInput(e.target.value)}
-                    placeholder="Paste operatorToken from runtime-credentials.json"
-                    className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-ink" htmlFor="hl-csrf-token">
-                    CSRF token
-                  </label>
-                  <input
-                    id="hl-csrf-token"
-                    type="password"
-                    required
-                    autoComplete="off"
-                    value={csrfInput}
-                    onChange={(e) => setCsrfInput(e.target.value)}
-                    placeholder="Paste csrfToken from runtime-credentials.json"
-                    className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <button
-                    type="submit"
-                    disabled={connecting}
-                    className="rounded-md bg-accent px-4 py-2 text-xs font-medium text-canvas hover:bg-accent-hover disabled:opacity-60"
-                  >
-                    {connecting ? 'Connecting...' : 'Connect over loopback'}
-                  </button>
-                  <Link
-                    to="/html-dev/mcp-connections"
-                    className="rounded-md border border-line bg-canvas px-4 py-2 text-xs font-medium text-ink hover:bg-surface"
-                  >
-                    Open sample preview
-                  </Link>
-                </div>
-              </form>
-            </section>
-
-            <section className="space-y-3 rounded-lg border border-line bg-canvas p-5">
-              <h2 className="font-display text-sm font-semibold text-ink">
-                Start the local agent first
-              </h2>
-              <p className="text-xs text-ink-muted">
-                Run the zero-dependency Hostline agent locally. It generates fresh operator and per-client tokens on startup in <code className="font-mono">runtime-credentials.json</code> (mode <code className="font-mono">0600</code>).
-              </p>
-              <CodeBlock
-                label="terminal"
-                language="bash"
-                code={`npm run agent\n# Credentials written to:\n# Windows: %LOCALAPPDATA%\\Hostline\\runtime-credentials.json\n# macOS/Linux: ~/.local/share/hostline/runtime-credentials.json`}
-              />
-            </section>
+      {isOnline && (
+        <aside
+          className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-line bg-canvas transition-transform duration-200 lg:static lg:translate-x-0 ${
+            sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          <div className="flex h-14 items-center justify-between border-b border-line px-4">
+            <Link to="/" className="shrink-0">
+              <BrandLogo size="sm" />
+            </Link>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Close sidebar"
+              className="rounded p-1 text-ink-muted hover:bg-surface lg:hidden"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-        ) : (
-          <div className="space-y-5">
-            {policy && (
-              <section className="rounded-lg border border-line bg-canvas p-4">
-                <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                  <div>
-                    <p className="text-[11px] text-ink-subtle">Loopback binding</p>
-                    <p className="mt-0.5 font-mono text-ink">
-                      {policy.bindAddress}:{policy.port}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-ink-subtle">Secret vault protection</p>
-                    <p className="mt-0.5 font-mono text-ink">
-                      {policy.dpapiVaultSealed ? 'Windows DPAPI (CurrentUser)' : 'POSIX 0600 / unsealed'}
-                      {policy.plaintextCredentialsExported ? ' · plaintext export ON' : ''}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-ink-subtle">Executable allowlist</p>
-                    <p className="mt-0.5 font-mono text-ink">
-                      {policy.allowedExecutables?.length
-                        ? `${policy.allowedExecutables.length} configured`
-                        : '0 configured (strict default)'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-ink-subtle">Exec limits</p>
-                    <p className="mt-0.5 font-mono text-ink">
-                      {policy.defaultCommandTimeoutMs} ms ·{' '}
-                      {Math.round((policy.maxOutputBytes ?? 65536) / 1024)} KB max
-                    </p>
-                  </div>
-                </div>
-                {policy.allowedExecutables && policy.allowedExecutables.length > 0 && (
-                  <p className="mt-3 border-t border-line pt-2.5 break-all font-mono text-[11px] text-ink-muted">
-                    Allowed binaries: {policy.allowedExecutables.join(' · ')}
-                  </p>
-                )}
-              </section>
-            )}
 
-            <div className="hl-scroll flex gap-1 overflow-x-auto border-b border-line pb-2">
-              {(
-                [
-                  { id: 'connections', label: 'MCP connections & approvals' },
-                  { id: 'activity', label: `Tool activity (${toolCalls.length})` },
-                  { id: 'audit', label: `Audit log (${audit.length})` },
-                  { id: 'logs', label: `Agent logs (${logs.length})` },
-                ] as const
-              ).map((tab) => (
+          <nav className="hl-scroll flex-1 overflow-y-auto px-3 py-4" aria-label="Live workspace sections">
+            <p className="mb-2 px-2.5 text-[11px] font-medium text-ink-subtle">Workspace</p>
+            <div className="space-y-1">
+              {UNIFIED_NAV_ITEMS.map(({ id, label, subtitle, icon: Icon }) => (
                 <button
-                  key={tab.id}
+                  key={id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
-                    activeTab === tab.id
-                      ? 'bg-accent text-canvas'
-                      : 'text-ink-muted hover:bg-canvas hover:text-ink'
+                  onClick={() => {
+                    setActiveSection(id);
+                    setSidebarOpen(false);
+                  }}
+                  className={`flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors ${
+                    activeSection === id
+                      ? 'bg-accent-soft text-accent font-medium'
+                      : 'text-ink-muted hover:bg-surface hover:text-ink'
                   }`}
                 >
-                  {tab.label}
+                  <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                  <div className="min-w-0">
+                    <p className="truncate leading-tight">{label}</p>
+                    <p className="truncate text-[10px] font-normal text-ink-subtle">{subtitle}</p>
+                  </div>
                 </button>
               ))}
             </div>
+          </nav>
 
-            {activeTab === 'connections' && (
-              <McpConnectionsView
-                mode="live"
-                mcpEndpoint={identity?.mcpEndpoint ?? `${baseUrl.replace(/\/+$/, '')}/mcp`}
-                identity={identity}
-                clients={clients}
-                resources={resources}
-                approvals={approvals}
-                connectionTests={connectionTests}
-                onDecideApproval={decideApproval}
-                onTestClient={testClientConnection}
-                onRotateClientToken={rotateClientToken}
-                onUpdateClientStatus={updateClientStatus}
-                onOpenLocation={openConfigLocation}
-                onReadResource={readResource}
+          <div className="border-t border-line px-4 py-3 text-[11px] text-ink-subtle">
+            <div className="flex items-center justify-between">
+              <span>Live Windows agent</span>
+              <Link to="/" className="font-medium text-ink-muted hover:text-ink">
+                Exit to site
+              </Link>
+            </div>
+            <p className="mt-1 truncate font-mono text-[10px]">{live.baseUrl}</p>
+            <Link to="/html-dev" className="mt-2 inline-block font-medium text-ink hover:underline">
+              Switch to sample preview →
+            </Link>
+          </div>
+        </aside>
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-canvas px-4 lg:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            {isOnline ? (
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Open navigation menu"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-line text-ink-muted hover:text-ink lg:hidden"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+            ) : (
+              <Link to="/" className="shrink-0">
+                <BrandLogo size="sm" />
+              </Link>
+            )}
+            <span className="hidden text-xs text-ink-subtle sm:inline">Live agent</span>
+            <span className="hidden text-xs text-ink-subtle sm:inline">/</span>
+            <span className="truncate font-display text-sm font-semibold text-ink">
+              {isOnline ? currentNav.label : 'Connect over loopback'}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+            {isOnline && (
+              <ScanSyncHeaderControl
+                inventory={live.inventory}
+                onScanAndSync={() => live.syncInventory()}
+                onCancelScan={() => live.cancelInventoryScan()}
               />
             )}
 
-            {activeTab === 'activity' && (
-              <section className="overflow-hidden rounded-lg border border-line bg-canvas">
-                <div className="hl-scroll overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-line bg-surface-subtle text-[11px] text-ink-subtle">
-                      <tr>
-                        <th className="px-4 py-2.5 font-medium">Client</th>
-                        <th className="px-3 py-2.5 font-medium">Tool</th>
-                        <th className="px-3 py-2.5 font-medium">Summary</th>
-                        <th className="px-3 py-2.5 font-medium">Status</th>
-                        <th className="px-4 py-2.5 font-medium text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {toolCalls.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="px-4 py-6 text-center text-ink-muted">
-                            No MCP tool calls received yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        toolCalls.map((call) => (
-                          <tr key={call.requestId}>
-                            <td className="px-4 py-2.5 font-medium text-ink whitespace-nowrap">{call.clientName}</td>
-                            <td className="px-3 py-2.5 font-mono text-[11px] text-ink">{call.toolName}</td>
-                            <td className="max-w-xs truncate px-3 py-2.5 font-mono text-[11px] text-ink-muted">
-                              {call.argumentsSummary}
-                            </td>
-                            <td className="px-3 py-2.5 font-mono text-[11px] text-ink-muted">{call.status}</td>
-                            <td className="px-4 py-2.5 text-right">
-                              {(call.status === 'running' || call.status === 'awaiting_approval') && (
-                                <button
-                                  type="button"
-                                  onClick={() => void cancelToolCall(call.requestId)}
-                                  className="rounded border border-line px-2 py-1 text-[11px] text-ink hover:bg-surface"
-                                >
-                                  Cancel
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted whitespace-nowrap">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  live.connectionState === 'online'
+                    ? 'bg-status-ok'
+                    : live.connectionState === 'reconnecting'
+                      ? 'bg-status-warn'
+                      : 'bg-status-err'
+                }`}
+              />
+              <span className="hidden md:inline">
+                {live.connectionState === 'online'
+                  ? 'Connected (SSE)'
+                  : live.connectionState === 'reconnecting'
+                    ? 'Reconnecting'
+                    : live.connectionState === 'error'
+                      ? 'Error'
+                      : 'Offline'}
+              </span>
+            </span>
+
+            {isOnline && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void live.refreshAll()}
+                  className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Refresh</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={live.disconnect}
+                  className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Disconnect</span>
+                </button>
+              </>
             )}
 
-            {activeTab === 'audit' && (
-              <section className="overflow-hidden rounded-lg border border-line bg-canvas">
-                <div className="hl-scroll overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-line bg-surface-subtle text-[11px] text-ink-subtle">
-                      <tr>
-                        <th className="px-4 py-2.5 font-medium">Timestamp</th>
-                        <th className="px-3 py-2.5 font-medium">Actor</th>
-                        <th className="px-3 py-2.5 font-medium">Action</th>
-                        <th className="px-3 py-2.5 font-medium">Target</th>
-                        <th className="px-4 py-2.5 font-medium">Outcome</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {audit.map((entry) => (
-                        <tr key={entry.id}>
-                          <td className="px-4 py-2 font-mono text-[11px] text-ink-subtle whitespace-nowrap">
-                            {new Date(entry.timestamp).toLocaleTimeString()}
-                          </td>
-                          <td className="px-3 py-2 text-ink whitespace-nowrap">{entry.actor}</td>
-                          <td className="px-3 py-2 font-mono text-[11px] text-ink">{entry.action}</td>
-                          <td className="max-w-xs truncate px-3 py-2 font-mono text-[11px] text-ink-muted">
-                            {entry.target}
-                          </td>
-                          <td className="px-4 py-2 font-mono text-[11px] text-ink-muted">{entry.outcome}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )}
+            <ThemeToggle compact />
+          </div>
+        </header>
 
-            {activeTab === 'logs' && (
-              <section className="rounded-lg border border-line bg-canvas p-4">
-                <pre className="hl-scroll max-h-[520px] overflow-auto font-mono text-[11px] leading-relaxed text-ink-muted">
-                  {logs.length === 0
-                    ? 'No diagnostic log lines captured yet.'
-                    : logs.map((l) => `${l.timestamp} [${l.level}] ${l.component}: ${l.message}`).join('\n')}
-                </pre>
-              </section>
-            )}
+        <div className="border-b border-line bg-surface-subtle px-4 py-1.5 text-[11px] text-ink-muted lg:px-6">
+          <span>
+            Real loopback mode — connects directly to your running Hostline agent with zero mock fallback. Tokens stay in browser memory only.
+          </span>
+        </div>
+
+        {isOnline && (
+          <ScanSyncBanner
+            inventory={live.inventory}
+            onScanAndSync={() => live.syncInventory()}
+            onElevatedScan={() => live.startInventoryScan({ elevatedScan: true })}
+            onOpenToolsTab={() => setActiveSection('tools')}
+          />
+        )}
+
+        {live.notices.length > 0 && (
+          <div className="fixed inset-x-3 bottom-3 z-50 flex flex-col gap-2 sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-full sm:max-w-sm">
+            {live.notices.map((n) => (
+              <div
+                key={n.id}
+                className="flex items-start justify-between gap-3 rounded-md border border-line-strong bg-canvas px-3.5 py-2.5 text-xs shadow-lg"
+              >
+                <span className="leading-relaxed text-ink">{n.text}</span>
+                <button
+                  type="button"
+                  onClick={() => live.dismissNotice(n.id)}
+                  aria-label="Dismiss notification"
+                  className="text-ink-subtle hover:text-ink"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
           </div>
         )}
-      </main>
+
+        <main className="mx-auto w-full max-w-[1400px] min-w-0 flex-1 p-4 lg:p-6">
+          {!isOnline ? (
+            <div className="mx-auto max-w-2xl space-y-6">
+              <section className="rounded-lg border border-line bg-canvas p-5 sm:p-6">
+                <h1 className="font-display text-lg font-semibold text-ink">
+                  Connect to your local Hostline agent
+                </h1>
+                <p className="mt-1.5 text-xs leading-relaxed text-ink-muted">
+                  This dashboard communicates directly with <code className="font-mono">{BRAND.loopbackHost}:{BRAND.defaultPort}</code> over authenticated HTTP and SSE. No sample data is shown when offline.
+                </p>
+
+                {live.lastError && (
+                  <div className="mt-4 rounded-md border border-line-strong bg-surface p-3 text-xs text-status-err">
+                    {live.lastError}
+                  </div>
+                )}
+
+                <form onSubmit={handleConnect} className="mt-5 space-y-4">
+                  <div>
+                    <label className="block text-xs font-medium text-ink" htmlFor="hl-agent-url">
+                      Loopback agent URL
+                    </label>
+                    <input
+                      id="hl-agent-url"
+                      type="text"
+                      required
+                      value={urlInput}
+                      onChange={(e) => setUrlInput(e.target.value)}
+                      placeholder={`http://${BRAND.loopbackHost}:${BRAND.defaultPort}`}
+                      className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-ink" htmlFor="hl-op-token">
+                      Operator Bearer token
+                    </label>
+                    <input
+                      id="hl-op-token"
+                      type="password"
+                      required
+                      autoComplete="off"
+                      value={tokenInput}
+                      onChange={(e) => setTokenInput(e.target.value)}
+                      placeholder="Reveal from Desktop Controller option 8 (--reveal-vault)"
+                      className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-ink" htmlFor="hl-csrf-token">
+                      CSRF token
+                    </label>
+                    <input
+                      id="hl-csrf-token"
+                      type="password"
+                      required
+                      autoComplete="off"
+                      value={csrfInput}
+                      onChange={(e) => setCsrfInput(e.target.value)}
+                      placeholder="Reveal from Desktop Controller option 8 (--reveal-vault)"
+                      className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <button
+                      type="submit"
+                      disabled={connecting}
+                      className="rounded-md bg-accent px-4 py-2 text-xs font-medium text-canvas hover:bg-accent-hover disabled:opacity-60"
+                    >
+                      {connecting ? 'Connecting...' : 'Connect over loopback'}
+                    </button>
+                    <Link
+                      to="/html-dev"
+                      className="rounded-md border border-line bg-canvas px-4 py-2 text-xs font-medium text-ink hover:bg-surface"
+                    >
+                      Open sample preview
+                    </Link>
+                  </div>
+                </form>
+              </section>
+
+              <section className="space-y-3 rounded-lg border border-line bg-canvas p-5">
+                <h2 className="font-display text-sm font-semibold text-ink">
+                  Start Hostline via Desktop Controller
+                </h2>
+                <p className="text-xs text-ink-muted">
+                  Double-click the <strong className="text-ink">Hostline</strong> icon on your Desktop, start Hostline (option 1), and choose option 8 to reveal your DPAPI-sealed operator and CSRF tokens when connecting.
+                </p>
+                <CodeBlock
+                  label="cmd.exe"
+                  language="bash"
+                  code={`# Start local agent and inspect sealed DPAPI tokens:\nnode "%LOCALAPPDATA%\\Hostline\\source\\agent\\hostline-agent.mjs" --data-dir "%LOCALAPPDATA%\\Hostline" --reveal-vault`}
+                />
+              </section>
+            </div>
+          ) : (
+            <UnifiedDashboardViews
+              mode="live"
+              activeSection={activeSection}
+              onNavigate={setActiveSection}
+              baseUrl={live.baseUrl}
+              identity={live.identity}
+              installation={live.installation}
+              system={live.system}
+              volumes={live.volumes}
+              inventory={live.inventory}
+              clients={live.clients}
+              tools={live.tools}
+              resources={live.resources}
+              approvals={live.approvals}
+              toolCalls={live.toolCalls}
+              policy={live.policy}
+              audit={live.audit}
+              logs={live.logs}
+              connectionTests={live.connectionTests}
+              onDecideApproval={live.decideApproval}
+              onTestClient={live.testClientConnection}
+              onRotateClientToken={live.rotateClientToken}
+              onUpdateClientStatus={live.updateClientStatus}
+              onOpenLocation={live.openConfigLocation}
+              onReadResource={live.readResource}
+              onCancelToolCall={live.cancelToolCall}
+              onScanAndSync={(opts) =>
+                opts?.elevatedScan ? live.startInventoryScan({ elevatedScan: true }) : live.syncInventory()
+              }
+              onCancelScan={live.cancelInventoryScan}
+            />
+          )}
+        </main>
+      </div>
     </div>
   );
 }
