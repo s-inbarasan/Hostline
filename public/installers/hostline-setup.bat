@@ -11,32 +11,29 @@ title Hostline Self-Contained Setup (v0.5.0)
 :: Default    : http://127.0.0.1:48721 (loopback-only)
 ::
 :: What this script does:
-::   1. Detects Windows version, architecture, PowerShell, curl/IWR, winget,
+::   1. Discovers an existing Hostline installation or selects a writable,
+::      non-reparse per-user root in priority order:
+::        (1) %LOCALAPPDATA%\Hostline
+::        (2) %APPDATA%\Hostline
+::        (3) %USERPROFILE%\Hostline
+::        (4) <Documents>\Hostline
+::      Stops cleanly if multiple existing installations create ambiguity.
+::   2. Detects Windows version, architecture, PowerShell, curl/IWR, winget,
 ::      Node.js (>= 20), npm, Bun (for frozen bun.lock installs), and TCP port.
-::   2. If Node.js is missing/incompatible, explains and offers winget install,
+::   3. If Node.js is missing/incompatible, explains and offers winget install,
 ::      then verifies installation afterward.
-::   3. Downloads a PINNED release archive by default (tag v0.5.0):
+::   4. Creates and write-probes every required subdirectory via .NET APIs,
+::      falling back automatically on Windows errors before any download.
+::   5. Downloads a PINNED release archive by default (tag v0.5.0):
 ::      https://github.com/s-inbarasan/Hostline/archive/refs/tags/v0.5.0.zip
-::      Verifies SHA-256 checksum (via --sha256, pinned release hash, or
-::      published .sha256 release sidecar) BEFORE extraction. Unverified
-::      archives or unpinned branches require explicit user opt-in.
-::   4. Validates the ZIP (size, magic bytes, central directory, Zip-Slip)
-::      and extracts via built-in PowerShell Expand-Archive into staging.
-::   5. Validates essential files/dirs and package.json BEFORE replacing any
-::      existing installation or executing downloaded code.
-::   6. Preserves existing config, credentials, vault.dpapi.json, logs, and
-::      audit files. Backs up existing %LOCALAPPDATA%\Hostline\source and
-::      AUTOMATICALLY ROLLS BACK on ANY promotion, dependency install, MCP
-::      test, typecheck, or build failure (preserving the failed new source
-::      separately under backups\failed-source-TIMESTAMP for diagnosis).
-::   7. Installs dependencies reproducibly matching CI:
-::      - bun install --frozen-lockfile when bun.lock exists
-::      - npm ci when package-lock.json exists
-::      - fails clearly when no lockfile exists (no floating npm install).
-::   8. Discovers actual scripts from package.json and runs MCP integration
-::      tests, TypeScript checks, and production build.
-::   9. Offers to launch Hostline only after ALL required checks pass.
-::  10. Saves redacted installation logs under %LOCALAPPDATA%\Hostline\logs.
+::      Verifies SHA-256 checksum BEFORE extraction.
+::   6. Validates ZIP integrity (Zip-Slip protection), extracts into staging,
+::      and validates essential files/package.json before promotion.
+::   7. Preserves existing config, DPAPI vault, logs, and audit files.
+::      Backs up existing source and AUTOMATICALLY ROLLS BACK on ANY
+::      promotion, dependency install, MCP test, typecheck, or build failure.
+::   8. Runs bun install --frozen-lockfile (or npm ci) and verification scripts.
+::   9. Offers to launch Hostline with explicit --data-dir and --port.
 ::
 :: Usage:
 ::   hostline-setup.bat                          Full pinned interactive setup
@@ -68,6 +65,18 @@ set "HL_PORT=48721"
 set "HL_DISCOVER_ONLY=0"
 set "HL_SKIP_LAUNCH=0"
 set "HL_NODE_MIN=20.0.0"
+
+set "HL_INSTALL_MODE=fresh"
+set "HL_INSTALL_LABEL=none"
+set "HL_INSTALL_DIR="
+set "HL_SOURCE_DIR="
+set "HL_CONFIG_DIR="
+set "HL_CONFIG_FILE="
+set "HL_LOG_DIR="
+set "HL_BACKUP_DIR="
+set "HL_TMP_DIR="
+set "HL_CAND_DIAG="
+set "HL_LAST_CREATE_ERR="
 
 set "HL_NODE_STATUS=MISSING"
 set "HL_NODE_VER=none"
@@ -192,21 +201,7 @@ echo.
 exit /b 0
 
 :args_done
-if not defined LOCALAPPDATA (
-    echo [ERROR] LOCALAPPDATA is not defined. Cannot determine a safe per-user path.
-    call :maybe_pause
-    exit /b 1
-)
-
-set "HL_INSTALL_DIR=%LOCALAPPDATA%\Hostline"
-set "HL_SOURCE_DIR=%LOCALAPPDATA%\Hostline\source"
-set "HL_CONFIG_DIR=%LOCALAPPDATA%\Hostline\config"
-set "HL_CONFIG_FILE=%LOCALAPPDATA%\Hostline\config\agent.json"
-set "HL_LOG_DIR=%LOCALAPPDATA%\Hostline\logs"
-set "HL_BACKUP_DIR=%LOCALAPPDATA%\Hostline\backups"
-set "HL_TMP_DIR=%LOCALAPPDATA%\Hostline\tmp"
-
-:: Validate PowerShell first (required for safe checks, hashing, extraction, rollback)
+:: Validate PowerShell first (required for safe checks, path discovery, hashing, rollback)
 where powershell.exe >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] Windows PowerShell (powershell.exe^) was not found on PATH.
@@ -223,7 +218,7 @@ if errorlevel 1 (
 )
 
 :: Validate release ref and resolve archive + sidecar checksum URLs safely
-for /f "usebackq tokens=1,2,3 delims=|" %%a in (`powershell.exe -NoProfile -Command "$r = [string]$env:HL_RELEASE_REF; if ($r -notmatch '^[A-Za-z0-9._\-]{1,64}$') { exit 2 }; if ($r -match '^[0-9a-fA-F]{40}$') { Write-Output ('commit|https://github.com/s-inbarasan/Hostline/archive/' + $r + '.zip|NONE') } elseif ($r -in @('main','master','develop')) { Write-Output ('branch|https://github.com/s-inbarasan/Hostline/archive/refs/heads/' + $r + '.zip|NONE') } else { Write-Output ('tag|https://github.com/s-inbarasan/Hostline/archive/refs/tags/' + $r + '.zip|https://github.com/s-inbarasan/Hostline/releases/download/' + $r + '/Hostline-' + $r + '.zip.sha256') }" 2^>nul`) do (
+for /f "usebackq tokens=1,2,3 delims=|" %%a in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $r = [string]$env:HL_RELEASE_REF; if ($r -notmatch '^[A-Za-z0-9._\-]{1,64}$') { exit 2 }; if ($r -match '^[0-9a-fA-F]{40}$') { Write-Output ('commit|https://github.com/s-inbarasan/Hostline/archive/' + $r + '.zip|NONE') } elseif ($r -in @('main','master','develop')) { Write-Output ('branch|https://github.com/s-inbarasan/Hostline/archive/refs/heads/' + $r + '.zip|NONE') } else { Write-Output ('tag|https://github.com/s-inbarasan/Hostline/archive/refs/tags/' + $r + '.zip|https://github.com/s-inbarasan/Hostline/releases/download/' + $r + '/Hostline-' + $r + '.zip.sha256') }" 2^>nul`) do (
     set "HL_REF_KIND=%%a"
     set "HL_REPO_ZIP_URL=%%b"
     set "HL_SIDECAR_SHA_URL=%%c"
@@ -259,16 +254,16 @@ echo   Working tools, existing configs, DPAPI vault, and logs are preserved.
 echo.
 
 :: ============================================================================
-:: [1/8] System, Download Tools, and Dependency Inspection
+:: [1/8] System, Install Path Discovery (Read-Only), Tools, and Dependencies
 :: ============================================================================
 set "HL_INSTALL_STAGE=discovery"
-echo   [1/8] Inspecting Windows, download tools, and dependencies
+echo   [1/8] Inspecting Windows, install paths, download tools, and dependencies
 echo   ----------------------------------------------------------------------
 
 set "HL_OS_CAPTION=unknown"
 set "HL_OS_BUILD=unknown"
 set "HL_OS_SUPPORTED=0"
-for /f "usebackq tokens=1,2,3 delims=|" %%a in (`powershell.exe -NoProfile -Command "try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $b = [int]$os.BuildNumber; $c = [string]$os.Caption; $ok = (($c -match 'Windows 10' -and $b -ge 19045) -or ($c -match 'Windows 11' -and $b -ge 22000)); Write-Output ($c + '|' + $b + '|' + [int]$ok) } catch { exit 1 }" 2^>nul`) do (
+for /f "usebackq tokens=1,2,3 delims=|" %%a in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $b = [int]$os.BuildNumber; $c = [string]$os.Caption; $ok = (($c -match 'Windows 10' -and $b -ge 19045) -or ($c -match 'Windows 11' -and $b -ge 22000)); Write-Output ($c + '|' + $b + '|' + [int]$ok) } catch { exit 1 }" 2^>nul`) do (
     set "HL_OS_CAPTION=%%a"
     set "HL_OS_BUILD=%%b"
     set "HL_OS_SUPPORTED=%%c"
@@ -354,15 +349,9 @@ if defined HL_PORT_PID (
 )
 echo.
 
-:: Check existing installation state (read-only)
-if exist "%HL_SOURCE_DIR%" set "HL_EXISTING_SRC=1"
-if exist "%HL_CONFIG_FILE%" set "HL_EXISTING_CFG=1"
-
-:: Refuse to write through any pre-existing junction/symlink in Hostline's path
-powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $baseItem=Get-Item -LiteralPath $env:LOCALAPPDATA -Force; if (($baseItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 12 }; $base=[IO.Path]::GetFullPath($env:LOCALAPPDATA); $target=Join-Path $base 'Hostline'; if (-not [string]::Equals([IO.Path]::GetFullPath($env:HL_INSTALL_DIR),[IO.Path]::GetFullPath($target),[StringComparison]::OrdinalIgnoreCase)) { exit 10 }; $paths=@($target,(Join-Path $target 'source'),(Join-Path $target 'config'),(Join-Path $target 'logs'),(Join-Path $target 'backups'),(Join-Path $target 'tmp'),(Join-Path $target 'config\agent.json')); foreach($p in $paths){ if(Test-Path -LiteralPath $p){ $item=Get-Item -LiteralPath $p -Force; if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){ exit 11 } } }; exit 0" >nul 2>&1
+:: Read-only candidate discovery across per-user locations (zero writes / zero probes)
+call :discover_install_candidates
 if errorlevel 1 (
-    echo [ERROR] Hostline path safety check failed (reparse point or redirected path detected^).
-    echo         No files or directories were modified. Inspect %HL_INSTALL_DIR% manually.
     call :maybe_pause
     exit /b 1
 )
@@ -408,7 +397,7 @@ if "%HL_NODE_STATUS%"=="OK" (
         exit /b 1
     )
     :: Refresh PATH from Machine + User scopes in this session
-    for /f "usebackq tokens=*" %%p in (`powershell.exe -NoProfile -Command "$m=[Environment]::GetEnvironmentVariable('Path','Machine'); $u=[Environment]::GetEnvironmentVariable('Path','User'); Write-Output ($m + ';' + $u)" 2^>nul`) do set "PATH=%%p"
+    for /f "usebackq tokens=*" %%p in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $m=[Environment]::GetEnvironmentVariable('Path','Machine'); $u=[Environment]::GetEnvironmentVariable('Path','User'); Write-Output ($m + ';' + $u)" 2^>nul`) do set "PATH=%%p"
     call :check_dep "Node.js" "node" "-v" "required" "%HL_NODE_MIN%" "HL_NODE_STATUS" "HL_NODE_VER"
     if not "!HL_NODE_STATUS!"=="OK" (
         echo     [ERROR] Node.js ^>= %HL_NODE_MIN% could not be verified in this session.
@@ -435,24 +424,32 @@ echo.
 set "HL_INSTALL_STAGE=consent"
 echo   [3/8] Review planned installation actions
 echo   ----------------------------------------------------------------------
-echo     Release ref     : %HL_RELEASE_REF% (%HL_REF_KIND%^)
-echo     Download URL    : %HL_REPO_ZIP_URL%
+echo     Release ref     : !HL_RELEASE_REF! (!HL_REF_KIND!^)
+echo     Download URL    : !HL_REPO_ZIP_URL!
 if defined HL_EXPECTED_SHA256 (
-    echo     Expected SHA256 : %HL_EXPECTED_SHA256% (%HL_SHA256_SOURCE%^)
+    echo     Expected SHA256 : !HL_EXPECTED_SHA256! (!HL_SHA256_SOURCE!^)
 ) else if defined HL_SIDECAR_SHA_URL (
-    echo     Checksum check  : Fetch published sidecar %HL_SIDECAR_SHA_URL%
+    echo     Checksum check  : Fetch published sidecar !HL_SIDECAR_SHA_URL!
 ) else (
     echo     Checksum check  : NONE supplied (will stop unless opted in^)
 )
-echo     Downloader      : %HL_DL_METHOD% (HTTPS + TLS 1.2)
-echo     Source target   : %HL_SOURCE_DIR%
-echo     Logs folder     : %HL_LOG_DIR%
-echo     Backups folder  : %HL_BACKUP_DIR%
-echo     Loopback URL    : http://%HL_HOST%:%HL_PORT%
+echo     Downloader      : !HL_DL_METHOD! (HTTPS + TLS 1.2^)
+if "%HL_INSTALL_MODE%"=="existing" (
+    echo     Install mode    : EXISTING installation detected (preserve & upgrade^)
+    echo     Install root    : !HL_INSTALL_DIR! (!HL_INSTALL_LABEL!^)
+) else (
+    echo     Install mode    : FRESH installation (adaptive write-verified selection^)
+    echo     Preferred root  : !HL_INSTALL_DIR! (!HL_INSTALL_LABEL!^)
+    echo     Fallback order  : LocalAppData -^> AppData -^> UserProfile -^> Documents
+)
+echo     Source target   : !HL_SOURCE_DIR!
+echo     Logs folder     : !HL_LOG_DIR!
+echo     Backups folder  : !HL_BACKUP_DIR!
+echo     Loopback URL    : http://!HL_HOST!:!HL_PORT!
 echo.
 if "%HL_REF_KIND%"=="branch" (
-    echo     [WARN] "%HL_RELEASE_REF%" is an unpinned branch, not a versioned release tag.
-    echo            Prefer a pinned release tag (default: %HL_DEFAULT_REF%^).
+    echo     [WARN] "!HL_RELEASE_REF!" is an unpinned branch, not a versioned release tag.
+    echo            Prefer a pinned release tag (default: !HL_DEFAULT_REF!^).
     echo.
 )
 if "%HL_EXISTING_SRC%"=="1" (
@@ -462,7 +459,7 @@ if "%HL_EXISTING_SRC%"=="1" (
     echo     Existing source : NONE   (fresh install^)
 )
 if "%HL_EXISTING_CFG%"=="1" (
-    echo     Existing config : FOUND  (preserved untouched at %HL_CONFIG_FILE%^)
+    echo     Existing config : FOUND  (preserved untouched at !HL_CONFIG_FILE!^)
 ) else (
     echo     Existing config : NONE   (starter loopback agent.json will be created^)
 )
@@ -471,7 +468,7 @@ echo     Credentials     : Sealed in vault.dpapi.json (no silent plaintext dupli
 echo     Admin rights    : NOT required.
 echo     Remote tunnels  : DISABLED by default.
 echo.
-call :ask_yes_no "  Proceed with download, SHA-256 check, extract, frozen install, and checks?" HL_PROCEED
+call :ask_yes_no "  Proceed with directory verification, download, SHA-256 check, and install?" HL_PROCEED
 if "%HL_PROCEED%"=="0" (
     echo.
     echo   Setup cancelled by user. Zero files or settings were modified.
@@ -481,24 +478,26 @@ if "%HL_PROCEED%"=="0" (
 echo.
 
 :: ============================================================================
-:: [4/8] Workspace Prep, ACL Hardening, Log Start, Download & SHA-256 Verify
+:: [4/8] Adaptive Workspace Prep, Write Probe, ACL Hardening & Download
 :: ============================================================================
-set "HL_INSTALL_STAGE=download"
-echo   [4/8] Preparing workspace and downloading Hostline archive (%HL_RELEASE_REF%)
+set "HL_INSTALL_STAGE=prepare-dirs"
+echo   [4/8] Creating and verifying Hostline workspace directories
 echo   ----------------------------------------------------------------------
-for %%d in ("%HL_INSTALL_DIR%" "%HL_CONFIG_DIR%" "%HL_LOG_DIR%" "%HL_BACKUP_DIR%" "%HL_TMP_DIR%") do (
-    if not exist "%%~d" (
-        mkdir "%%~d" 2>nul
-        if errorlevel 1 (
-            echo     [ERROR] Failed to create directory: %%~d
-            call :maybe_pause
-            exit /b 1
-        )
-    )
+call :prepare_install_workspace
+if errorlevel 1 (
+    call :maybe_pause
+    exit /b 1
+)
+
+call :revalidate_install_paths
+if errorlevel 1 (
+    echo     [ERROR] Selected path failed final safety revalidation before writing.
+    call :maybe_pause
+    exit /b 1
 )
 
 :: Harden per-user directory ACLs before writing logs, temp ZIPs, or configs
-icacls "%HL_INSTALL_DIR%" /inheritance:r /grant:r "%USERDOMAIN%\%USERNAME%:(OI)(CI)(F)" >nul 2>&1
+powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if (-not $sid) { throw 'Could not resolve current user SID.' }; $out = & icacls $env:HL_INSTALL_DIR /inheritance:r /grant:r ('*' + $sid + ':(OI)(CI)(F)') 2>&1; if ($LASTEXITCODE -ne 0) { throw (($out | Out-String).Trim()) }; exit 0 } catch { Write-Output ($_.Exception.Message); exit 1 }" >nul 2>&1
 if errorlevel 1 (
     echo     [WARN] Could not apply restrictive owner-only ACLs automatically.
 ) else (
@@ -525,17 +524,21 @@ call :log "=== Hostline Self-Contained Setup v%HL_VERSION% ==="
 call :log "STATUS: IN_PROGRESS (if interrupted via Ctrl+C, installation did not complete)"
 call :log "OS: %HL_OS_CAPTION% (Build %HL_OS_BUILD%, %HL_ARCH%)"
 call :log "PowerShell: %HL_PS_VER% | Node.js: %HL_NODE_VER% | npm: %HL_NPM_VER% | Bun: %HL_BUN_VER%"
+call :log "Selected install root: !HL_INSTALL_DIR! (mode=!HL_INSTALL_MODE!, candidate=!HL_INSTALL_LABEL!)"
+if defined HL_CAND_DIAG call :log "Candidate selection trace: !HL_CAND_DIAG!"
 call :log "Release ref: %HL_RELEASE_REF% (%HL_REF_KIND%)"
 call :log "Source URL: %HL_REPO_ZIP_URL%"
-call :log "Target directory: %HL_SOURCE_DIR%"
+call :log "Target source directory: %HL_SOURCE_DIR%"
 
 :: Preserve existing config; create starter config only if absent
 if "%HL_EXISTING_CFG%"=="0" (
-    powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; $cfg = [ordered]@{ schemaVersion = 1; bindHost = $env:HL_HOST; port = [int]$env:HL_PORT; tlsMode = 'loopback-http'; requireOriginMatch = $true; requireCsrfHeader = $true; remoteTunnel = @{ enabled = $false; provider = 'none' }; execution = @{ defaultTimeoutMs = 15000; maxRequestBodyBytes = 1048576; confirmOnWrite = $true; confirmOnDelete = $true; confirmOnExec = $true; confirmOnProcessTerminate = $true; maxOutputBytes = 65536; allowScriptHosts = $false; allowedExecutables = @() }; allowedRoots = @() }; $json = $cfg | ConvertTo-Json -Depth 5; $bytes = ([Text.UTF8Encoding]::new($false)).GetBytes($json + [Environment]::NewLine); $tmp = $env:HL_CONFIG_FILE + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'; $s = [IO.File]::Open($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $s.Write($bytes,0,$bytes.Length) } finally { $s.Dispose() }; [IO.File]::Move($tmp,$env:HL_CONFIG_FILE); exit 0 } catch { if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; exit 1 }" >nul 2>&1
+    powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; $cfg = [ordered]@{ schemaVersion = 1; bindHost = $env:HL_HOST; port = [int]$env:HL_PORT; tlsMode = 'loopback-http'; requireOriginMatch = $true; requireCsrfHeader = $true; remoteTunnel = @{ enabled = $false; provider = 'none' }; execution = @{ defaultTimeoutMs = 15000; maxRequestBodyBytes = 1048576; confirmOnWrite = $true; confirmOnDelete = $true; confirmOnExec = $true; confirmOnProcessTerminate = $true; maxOutputBytes = 65536; allowScriptHosts = $false; allowedExecutables = @() }; allowedRoots = @() }; $json = $cfg | ConvertTo-Json -Depth 5; $bytes = ([Text.UTF8Encoding]::new($false)).GetBytes($json + [Environment]::NewLine); $tmp = $env:HL_CONFIG_FILE + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'; $s = [IO.File]::Open($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $s.Write($bytes,0,$bytes.Length) } finally { $s.Dispose() }; [IO.File]::Move($tmp,$env:HL_CONFIG_FILE); exit 0 } catch { if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; Write-Error ($_.Exception.GetType().Name + ': ' + $_.Exception.Message); exit 1 }" > "%HL_STEP_OUT%" 2>&1
     if errorlevel 1 (
-        call :fail_exit "config" "Failed to create starter agent.json safely."
+        call :flush_step_log "HL_DET_TMP"
+        call :fail_exit "config" "Failed to create starter agent.json safely: !HL_DET_TMP!"
         exit /b 1
     )
+    call :flush_step_log "HL_DET_TMP"
     call :log "Created starter config: %HL_CONFIG_FILE%"
     echo     [OK] Created starter config: %HL_CONFIG_FILE%
 ) else (
@@ -543,10 +546,13 @@ if "%HL_EXISTING_CFG%"=="0" (
     echo     [OK] Preserved existing config: %HL_CONFIG_FILE%
 )
 
-:: Download ZIP (prefer curl.exe with TLS 1.2 + HTTPS, fallback to Invoke-WebRequest)
+:: Download ZIP only AFTER selected directories & write probe succeed
+set "HL_INSTALL_STAGE=download"
+echo.
+echo     Selected installation root : %HL_INSTALL_DIR%
 set "HL_DL_OK=0"
 if "%HL_CURL_STATUS%"=="OK" (
-    echo     Downloading archive via curl.exe...
+    echo     Downloading archive (!HL_RELEASE_REF!^) via curl.exe...
     call :log "Downloading ZIP via curl.exe"
     curl.exe --fail --show-error --silent --location --proto "=https" --tlsv1.2 --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 2 --user-agent "Hostline-Setup/%HL_VERSION%" -o "%HL_ZIP_FILE%" "%HL_REPO_ZIP_URL%" > "%HL_STEP_OUT%" 2>&1
     if not errorlevel 1 (
@@ -555,22 +561,22 @@ if "%HL_CURL_STATUS%"=="OK" (
     ) else (
         call :flush_step_log "HL_DET_TMP"
         call :log "WARN: curl.exe download failed (!HL_DET_TMP!); trying Invoke-WebRequest fallback."
-        if exist "%HL_ZIP_FILE%" del /f /q "%HL_ZIP_FILE%" >nul 2>&1
+        if exist "!HL_ZIP_FILE!" del /f /q "!HL_ZIP_FILE!" >nul 2>&1
         echo     [WARN] curl.exe failed ^(!HL_DET_TMP!^). Trying PowerShell Invoke-WebRequest...
     )
 )
 
 if "%HL_DL_OK%"=="0" if "%HL_IWR_STATUS%"=="OK" (
-    echo     Downloading archive via PowerShell Invoke-WebRequest...
+    echo     Downloading archive (!HL_RELEASE_REF!^) via PowerShell Invoke-WebRequest...
     call :log "Downloading ZIP via PowerShell Invoke-WebRequest"
-    powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; if (-not $env:HL_REPO_ZIP_URL.StartsWith('https://')) { throw 'Non-HTTPS download URL rejected.' }; $ProgressPreference='SilentlyContinue'; $r = Invoke-WebRequest -Uri $env:HL_REPO_ZIP_URL -OutFile $env:HL_ZIP_FILE -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 300 -PassThru -ErrorAction Stop; if ($r.StatusCode -and $r.StatusCode -ne 200) { throw ('Unexpected HTTP status: ' + $r.StatusCode) }; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
+    powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; if (-not $env:HL_REPO_ZIP_URL.StartsWith('https://')) { throw 'Non-HTTPS download URL rejected.' }; $ProgressPreference='SilentlyContinue'; $r = Invoke-WebRequest -Uri $env:HL_REPO_ZIP_URL -OutFile $env:HL_ZIP_FILE -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 300 -PassThru -ErrorAction Stop; if ($r.StatusCode -and $r.StatusCode -ne 200) { throw ('Unexpected HTTP status: ' + $r.StatusCode) }; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
     if not errorlevel 1 (
         set "HL_DL_OK=1"
         call :flush_step_log "HL_DET_TMP"
     ) else (
         call :flush_step_log "HL_DET_TMP"
-        if exist "%HL_ZIP_FILE%" del /f /q "%HL_ZIP_FILE%" >nul 2>&1
-        call :fail_exit "download" "Download failed for ref %HL_RELEASE_REF%: !HL_DET_TMP!"
+        if exist "!HL_ZIP_FILE!" del /f /q "!HL_ZIP_FILE!" >nul 2>&1
+        call :fail_exit "download" "Download failed for ref !HL_RELEASE_REF!: !HL_DET_TMP! (if tag !HL_DEFAULT_REF! is not yet published on GitHub, publish it or pass --ref main --allow-unverified-branch)"
         exit /b 1
     )
 )
@@ -597,19 +603,19 @@ if not defined HL_EXPECTED_SHA256 if defined HL_SIDECAR_SHA_URL (
     echo     Fetching published release checksum sidecar...
     set "HL_SIDE_OK=0"
     if "%HL_CURL_STATUS%"=="OK" (
-        curl.exe --fail --silent --location --proto "=https" --tlsv1.2 --connect-timeout 15 --max-time 30 --user-agent "Hostline-Setup/%HL_VERSION%" -o "%HL_CHECKSUM_FILE%" "%HL_SIDECAR_SHA_URL%" >nul 2>&1
+        curl.exe --fail --silent --location --proto "=https" --tlsv1.2 --connect-timeout 15 --max-time 30 --user-agent "Hostline-Setup/%HL_VERSION%" -o "!HL_CHECKSUM_FILE!" "!HL_SIDECAR_SHA_URL!" >nul 2>&1
         if not errorlevel 1 set "HL_SIDE_OK=1"
     )
     if "!HL_SIDE_OK!"=="0" if "%HL_IWR_STATUS%"=="OK" (
         powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; if (-not $env:HL_SIDECAR_SHA_URL.StartsWith('https://')) { exit 1 }; $ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri $env:HL_SIDECAR_SHA_URL -OutFile $env:HL_CHECKSUM_FILE -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 30 -ErrorAction Stop; exit 0 } catch { exit 1 }" >nul 2>&1
         if not errorlevel 1 set "HL_SIDE_OK=1"
     )
-    if "!HL_SIDE_OK!"=="1" if exist "%HL_CHECKSUM_FILE%" (
+    if "!HL_SIDE_OK!"=="1" if exist "!HL_CHECKSUM_FILE!" (
         for /f "usebackq tokens=*" %%s in (`powershell.exe -NoProfile -Command "try { $raw = (Get-Content -LiteralPath $env:HL_CHECKSUM_FILE -Raw -ErrorAction Stop).Trim(); $m = [regex]::Match($raw, '^(?:SHA256\s*\([^)]+\)\s*=\s*)?([0-9a-fA-F]{64})(?:\s|$)', [Text.RegularExpressions.RegexOptions]::IgnoreCase); if ($m.Success) { $m.Groups[1].Value.ToLowerInvariant() } else { exit 1 } } catch { exit 1 }" 2^>nul`) do (
             set "HL_EXPECTED_SHA256=%%s"
             set "HL_SHA256_SOURCE=release-sidecar"
         )
-        del /f /q "%HL_CHECKSUM_FILE%" >nul 2>&1
+        del /f /q "!HL_CHECKSUM_FILE!" >nul 2>&1
     )
 )
 
@@ -617,20 +623,20 @@ if not defined HL_EXPECTED_SHA256 if defined HL_SIDECAR_SHA_URL (
 if defined HL_EXPECTED_SHA256 (
     powershell.exe -NoProfile -Command "if ([string]::Equals($env:HL_ACTUAL_SHA256.Trim(), $env:HL_EXPECTED_SHA256.Trim(), [StringComparison]::OrdinalIgnoreCase)) { exit 0 } else { exit 1 }" >nul 2>&1
     if errorlevel 1 (
-        call :log "FAIL: SHA-256 mismatch! expected=%HL_EXPECTED_SHA256% actual=%HL_ACTUAL_SHA256%"
+        call :log "FAIL: SHA-256 mismatch! expected=!HL_EXPECTED_SHA256! actual=!HL_ACTUAL_SHA256!"
         echo     [ERROR] SHA-256 CHECKSUM MISMATCH! Refusing to extract archive.
-        echo             Expected (%HL_SHA256_SOURCE%^): %HL_EXPECTED_SHA256%
-        echo             Actual                 : %HL_ACTUAL_SHA256%
+        echo             Expected (!HL_SHA256_SOURCE!^): !HL_EXPECTED_SHA256!
+        echo             Actual                 : !HL_ACTUAL_SHA256!
         call :cleanup_tmp
         call :fail_exit "sha256-mismatch" "SHA-256 verification failed. Downloaded archive deleted."
         exit /b 1
     )
-    call :log "PASS: SHA-256 verified (%HL_SHA256_SOURCE%): %HL_ACTUAL_SHA256%"
-    echo     [OK] SHA-256 verified (%HL_SHA256_SOURCE%^).
+    call :log "PASS: SHA-256 verified (!HL_SHA256_SOURCE!): !HL_ACTUAL_SHA256!"
+    echo     [OK] SHA-256 verified (!HL_SHA256_SOURCE!^).
 ) else (
-    echo     [WARN] No pinned or published SHA-256 checksum was available for "%HL_RELEASE_REF%".
-    echo            Computed SHA-256: %HL_ACTUAL_SHA256%
-    call :log "WARN: No checksum available for ref %HL_RELEASE_REF% (actual=%HL_ACTUAL_SHA256%)"
+    echo     [WARN] No pinned or published SHA-256 checksum was available for "!HL_RELEASE_REF!".
+    echo            Computed SHA-256: !HL_ACTUAL_SHA256!
+    call :log "WARN: No checksum available for ref !HL_RELEASE_REF! (actual=!HL_ACTUAL_SHA256!)"
     if "%HL_ALLOW_UNVERIFIED%"=="1" (
         call :log "WARN: Proceeding with unverified archive because --allow-unverified-branch was passed."
         echo     [WARN] Proceeding because --allow-unverified-branch was explicitly specified.
@@ -649,7 +655,7 @@ if defined HL_EXPECTED_SHA256 (
 :: Validate ZIP integrity (non-empty, PK header, ZipFile central directory, Zip-Slip protection)
 set "HL_INSTALL_STAGE=zip-validation"
 echo     Validating ZIP integrity and archive paths...
-powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; if (-not (Test-Path -LiteralPath $env:HL_ZIP_FILE)) { throw 'Downloaded ZIP file is missing.' }; $fi = Get-Item -LiteralPath $env:HL_ZIP_FILE -Force; if ($fi.Length -lt 1024) { throw ('Downloaded ZIP is too small (' + $fi.Length + ' bytes).') }; $fs = [IO.File]::OpenRead($env:HL_ZIP_FILE); try { $hdr = New-Object byte[] 4; if ($fs.Read($hdr,0,4) -ne 4 -or $hdr[0] -ne 0x50 -or $hdr[1] -ne 0x4B -or $hdr[2] -ne 0x03 -or $hdr[3] -ne 0x04) { throw 'File does not have a valid ZIP header (PK).' } } finally { $fs.Dispose() }; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip = [IO.Compression.ZipFile]::OpenRead($env:HL_ZIP_FILE); try { if ($zip.Entries.Count -lt 1) { throw 'ZIP archive is empty.' }; $hasPkg = $false; foreach ($e in $zip.Entries) { $n = $e.FullName; if ($n.Contains([char]0) -or $n.StartsWith('/') -or $n.StartsWith('\') -or $n -match '^[A-Za-z]:' -or ($n -split '[\\/]' -contains '..') -or $n.Contains(':')) { throw ('Unsafe entry path rejected in ZIP: ' + $n) }; if ($n -match '(^|/)package\.json$') { $hasPkg = $true } }; if (-not $hasPkg) { throw 'ZIP archive does not contain package.json.' }; Write-Output ('OK|' + $fi.Length + '|' + $zip.Entries.Count) } finally { $zip.Dispose() }; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
+powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; if (-not (Test-Path -LiteralPath $env:HL_ZIP_FILE)) { throw 'Downloaded ZIP file is missing.' }; $fi = Get-Item -LiteralPath $env:HL_ZIP_FILE -Force; if ($fi.Length -lt 1024) { throw ('Downloaded ZIP is too small (' + $fi.Length + ' bytes).') }; $fs = [IO.File]::OpenRead($env:HL_ZIP_FILE); try { $hdr = New-Object byte[] 4; if ($fs.Read($hdr,0,4) -ne 4 -or $hdr[0] -ne 0x50 -or $hdr[1] -ne 0x4B -or $hdr[2] -ne 0x03 -or $hdr[3] -ne 0x04) { throw 'File does not have a valid ZIP header (PK).' } } finally { $fs.Dispose() }; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip = [IO.Compression.ZipFile]::OpenRead($env:HL_ZIP_FILE); try { if ($zip.Entries.Count -lt 1) { throw 'ZIP archive is empty.' }; $hasPkg = $false; foreach ($e in $zip.Entries) { $n = $e.FullName; if ($n.Contains([char]0) -or $n.StartsWith('/') -or $n.StartsWith('\') -or $n -match '^[A-Za-z]:' -or ($n -split '[\\/]' -contains '..') -or $n.Contains(':')) { throw ('Unsafe entry path rejected in ZIP: ' + $n) }; if ($n -match '(^|/)package\.json$') { $hasPkg = $true } }; if (-not $hasPkg) { throw 'ZIP archive does not contain package.json.' }; Write-Output ('OK|' + $fi.Length + '|' + $zip.Entries.Count) } finally { $zip.Dispose() }; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
 if errorlevel 1 (
     call :flush_step_log "HL_DET_TMP"
     call :cleanup_tmp
@@ -658,7 +664,7 @@ if errorlevel 1 (
 )
 call :flush_step_log "HL_ZIP_INFO"
 call :log "ZIP validated: !HL_ZIP_INFO!"
-echo     [OK] ZIP validated (!HL_ZIP_INFO!)
+echo     [OK] ZIP validated (!HL_ZIP_INFO!^)
 echo.
 
 :: ============================================================================
@@ -667,25 +673,25 @@ echo.
 set "HL_INSTALL_STAGE=extract"
 echo   [5/8] Extracting and validating Hostline source files
 echo   ----------------------------------------------------------------------
-mkdir "%HL_STAGE_DIR%" 2>nul
+call :revalidate_install_paths
 if errorlevel 1 (
     call :cleanup_tmp
-    call :fail_exit "extract" "Failed to create staging directory."
+    call :fail_exit "extract" "Install path failed safety revalidation before extraction."
     exit /b 1
 )
 
-powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:HL_ZIP_FILE -DestinationPath $env:HL_STAGE_DIR -Force -ErrorAction Stop; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
+powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; $null = [System.IO.Directory]::CreateDirectory($env:HL_STAGE_DIR); $item = Get-Item -LiteralPath $env:HL_STAGE_DIR -Force; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Staging directory is a reparse point.' }; Expand-Archive -LiteralPath $env:HL_ZIP_FILE -DestinationPath $env:HL_STAGE_DIR -Force -ErrorAction Stop; exit 0 } catch { Write-Error ($_.Exception.GetType().Name + ': ' + $_.Exception.Message); exit 1 }" > "%HL_STEP_OUT%" 2>&1
 if errorlevel 1 (
     call :flush_step_log "HL_DET_TMP"
     call :cleanup_tmp
-    call :fail_exit "extract" "Expand-Archive failed: !HL_DET_TMP!"
+    call :fail_exit "extract" "Staging/Expand-Archive failed: !HL_DET_TMP!"
     exit /b 1
 )
 call :flush_step_log "HL_DET_TMP"
 
 :: Locate extracted top-level repo folder, reject reparse points, and validate essential files/dirs
 set "HL_EXTRACTED_ROOT="
-powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; $links = Get-ChildItem -LiteralPath $env:HL_STAGE_DIR -Force -Recurse | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }; if ($links) { throw 'Extracted archive contains unsafe reparse points.' }; $root = $env:HL_STAGE_DIR; if (-not (Test-Path -LiteralPath (Join-Path $root 'package.json'))) { $dirs = @(Get-ChildItem -LiteralPath $root -Directory -Force); if ($dirs.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $dirs[0].FullName 'package.json'))) { $root = $dirs[0].FullName } else { throw 'Could not locate single repository root with package.json.' } }; $reqFiles = @('package.json','agent\hostline-agent.mjs','agent\hostline-lifecycle.ps1','tests\mcp-integration.test.mjs','tsconfig.json','vite.config.ts','index.html'); foreach ($rf in $reqFiles) { if (-not (Test-Path -LiteralPath (Join-Path $root $rf) -PathType Leaf)) { throw ('Missing required file: ' + $rf) } }; $reqDirs = @('agent','packages\protocol','packages\agent-stub','src','tests','public\installers'); foreach ($rd in $reqDirs) { if (-not (Test-Path -LiteralPath (Join-Path $root $rd) -PathType Container)) { throw ('Missing required directory: ' + $rd) } }; $pkg = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json; if (-not $pkg.scripts) { throw 'package.json is missing scripts section.' }; Write-Output $root; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
+powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; $links = Get-ChildItem -LiteralPath $env:HL_STAGE_DIR -Force -Recurse | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }; if ($links) { throw 'Extracted archive contains unsafe reparse points.' }; $root = $env:HL_STAGE_DIR; if (-not (Test-Path -LiteralPath (Join-Path $root 'package.json'))) { $dirs = @(Get-ChildItem -LiteralPath $root -Directory -Force); if ($dirs.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $dirs[0].FullName 'package.json'))) { $root = $dirs[0].FullName } else { throw 'Could not locate single repository root with package.json.' } }; $reqFiles = @('package.json','agent\hostline-agent.mjs','agent\hostline-lifecycle.ps1','tests\mcp-integration.test.mjs','tsconfig.json','vite.config.ts','index.html'); foreach ($rf in $reqFiles) { if (-not (Test-Path -LiteralPath (Join-Path $root $rf) -PathType Leaf)) { throw ('Missing required file: ' + $rf) } }; $reqDirs = @('agent','packages\protocol','packages\agent-stub','src','tests','public\installers'); foreach ($rd in $reqDirs) { if (-not (Test-Path -LiteralPath (Join-Path $root $rd) -PathType Container)) { throw ('Missing required directory: ' + $rd) } }; $pkg = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json; if (-not $pkg.scripts) { throw 'package.json is missing scripts section.' }; Write-Output $root; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
 if errorlevel 1 (
     call :flush_step_log "HL_DET_TMP"
     call :cleanup_tmp
@@ -702,10 +708,17 @@ if not defined HL_EXTRACTED_ROOT (
 call :log "Essential files and package.json verified in staging: %HL_EXTRACTED_ROOT%"
 echo     [OK] Essential files, directories, and package.json verified.
 
+call :revalidate_install_paths
+if errorlevel 1 (
+    call :cleanup_tmp
+    call :fail_exit "promote" "Install path failed safety revalidation before backup/promotion."
+    exit /b 1
+)
+
 :: Backup existing source directory safely (never silently delete!)
 set "HL_DID_BACKUP=0"
 if exist "%HL_SOURCE_DIR%" (
-    powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; $item = Get-Item -LiteralPath $env:HL_SOURCE_DIR -Force; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Existing source path is a reparse point.' }; $links = Get-ChildItem -LiteralPath $env:HL_SOURCE_DIR -Force -Recurse | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }; if ($links) { throw 'Existing source contains reparse points; refusing automatic move.' }; Move-Item -LiteralPath $env:HL_SOURCE_DIR -Destination $env:HL_BACKUP_SRC_DIR -ErrorAction Stop; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
+    powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; $item = Get-Item -LiteralPath $env:HL_SOURCE_DIR -Force; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Existing source path is a reparse point.' }; $links = Get-ChildItem -LiteralPath $env:HL_SOURCE_DIR -Force -Recurse | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }; if ($links) { throw 'Existing source contains reparse points; refusing automatic move.' }; Move-Item -LiteralPath $env:HL_SOURCE_DIR -Destination $env:HL_BACKUP_SRC_DIR -ErrorAction Stop; exit 0 } catch { Write-Error ($_.Exception.GetType().Name + ': ' + $_.Exception.Message); exit 1 }" > "%HL_STEP_OUT%" 2>&1
     if errorlevel 1 (
         call :flush_step_log "HL_DET_TMP"
         call :cleanup_tmp
@@ -718,17 +731,17 @@ if exist "%HL_SOURCE_DIR%" (
     echo     [OK] Existing source backed up to: %HL_BACKUP_SRC_DIR%
 )
 
-:: Promote validated staging root into %LOCALAPPDATA%\Hostline\source
-powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; Move-Item -LiteralPath $env:HL_EXTRACTED_ROOT -Destination $env:HL_SOURCE_DIR -ErrorAction Stop; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
+:: Promote validated staging root into %HL_SOURCE_DIR%
+powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; Move-Item -LiteralPath $env:HL_EXTRACTED_ROOT -Destination $env:HL_SOURCE_DIR -ErrorAction Stop; exit 0 } catch { Write-Error ($_.Exception.GetType().Name + ': ' + $_.Exception.Message); exit 1 }" > "%HL_STEP_OUT%" 2>&1
 if errorlevel 1 (
     call :flush_step_log "HL_DET_TMP"
-    if "%HL_DID_BACKUP%"=="1" if exist "%HL_BACKUP_SRC_DIR%" if not exist "%HL_SOURCE_DIR%" (
+    if "%HL_DID_BACKUP%"=="1" if exist "!HL_BACKUP_SRC_DIR!" if not exist "!HL_SOURCE_DIR!" (
         powershell.exe -NoProfile -Command "try { Move-Item -LiteralPath $env:HL_BACKUP_SRC_DIR -Destination $env:HL_SOURCE_DIR -ErrorAction Stop; exit 0 } catch { exit 1 }" >nul 2>&1
         if not errorlevel 1 (
             set "HL_ROLLED_BACK=1"
             call :log "Rolled back previous source installation from backup after promote failure."
         ) else (
-            call :log "ROLLBACK FAILED after promote failure; backup preserved at %HL_BACKUP_SRC_DIR%."
+            call :log "ROLLBACK FAILED after promote failure; backup preserved at !HL_BACKUP_SRC_DIR!."
         )
     )
     call :cleanup_tmp
@@ -786,7 +799,7 @@ if exist "%HL_SOURCE_DIR%\bun.lock" (
             call :print_summary_and_exit 1
             exit /b 1
         )
-        for /f "usebackq tokens=*" %%p in (`powershell.exe -NoProfile -Command "$m=[Environment]::GetEnvironmentVariable('Path','Machine'); $u=[Environment]::GetEnvironmentVariable('Path','User'); Write-Output ($m + ';' + $u + ';' + (Join-Path $env:USERPROFILE '.bun\bin'))" 2^>nul`) do set "PATH=%%p"
+        for /f "usebackq tokens=*" %%p in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $m=[Environment]::GetEnvironmentVariable('Path','Machine'); $u=[Environment]::GetEnvironmentVariable('Path','User'); Write-Output ($m + ';' + $u + ';' + (Join-Path $env:USERPROFILE '.bun\bin'))" 2^>nul`) do set "PATH=%%p"
         call :check_dep "Bun" "bun" "--version" "optional" "" "HL_BUN_STATUS" "HL_BUN_VER"
         if not "!HL_BUN_STATUS!"=="OK" (
             set "HL_RES_DEPS=FAIL"
@@ -796,30 +809,30 @@ if exist "%HL_SOURCE_DIR%\bun.lock" (
             exit /b 1
         )
     )
-    echo     Running: bun install --frozen-lockfile (output redacted in log)...
+    echo     Running: bun install --frozen-lockfile (output redacted in log^)...
     call :log "Running bun install --frozen-lockfile in %HL_SOURCE_DIR%"
-    pushd "%HL_SOURCE_DIR%"
+    pushd "!HL_SOURCE_DIR!"
     if errorlevel 1 (
         set "HL_RES_DEPS=FAIL"
         set "HL_DET_DEPS=Failed to enter source directory"
         call :print_summary_and_exit 1
         exit /b 1
     )
-    call bun install --frozen-lockfile > "%HL_STEP_OUT%" 2>&1
+    call bun install --frozen-lockfile > "!HL_STEP_OUT!" 2>&1
     set "HL_RC=!errorlevel!"
     popd
 ) else if exist "%HL_SOURCE_DIR%\package-lock.json" (
     set "HL_DEPS_CMD=npm ci"
-    echo     Running: npm ci (output redacted in log)...
+    echo     Running: npm ci (output redacted in log^)...
     call :log "Running npm ci in %HL_SOURCE_DIR%"
-    pushd "%HL_SOURCE_DIR%"
+    pushd "!HL_SOURCE_DIR!"
     if errorlevel 1 (
         set "HL_RES_DEPS=FAIL"
         set "HL_DET_DEPS=Failed to enter source directory"
         call :print_summary_and_exit 1
         exit /b 1
     )
-    call npm ci > "%HL_STEP_OUT%" 2>&1
+    call npm ci > "!HL_STEP_OUT!" 2>&1
     set "HL_RC=!errorlevel!"
     popd
 ) else (
@@ -835,8 +848,8 @@ if exist "%HL_SOURCE_DIR%\bun.lock" (
 call :flush_step_log "HL_DET_DEPS"
 if not "%HL_RC%"=="0" (
     set "HL_RES_DEPS=FAIL"
-    call :log "FAIL: %HL_DEPS_CMD% exited with code %HL_RC% (!HL_DET_DEPS!)"
-    echo     [FAIL] %HL_DEPS_CMD% (exit %HL_RC%^): !HL_DET_DEPS!
+    call :log "FAIL: !HL_DEPS_CMD! exited with code %HL_RC% (!HL_DET_DEPS!)"
+    echo     [FAIL] !HL_DEPS_CMD! (exit %HL_RC%^): !HL_DET_DEPS!
     call :print_summary_and_exit 1
     exit /b 1
 )
@@ -907,7 +920,8 @@ if "%HL_SCR_AGENT%"=="MISSING" (
 
 call :ask_yes_no "  All required checks passed. Launch Hostline now (npm run %HL_SCR_AGENT%)?" HL_DO_LAUNCH
 if "%HL_DO_LAUNCH%"=="0" (
-    echo     Skipped launch. Start anytime from "%HL_SOURCE_DIR%" with: npm run %HL_SCR_AGENT%
+    echo     Skipped launch. Start anytime from "!HL_SOURCE_DIR!" with:
+    echo       npm run !HL_SCR_AGENT! -- --data-dir "!HL_INSTALL_DIR!" --port !HL_PORT!
     call :print_summary_and_exit 0
     exit /b 0
 )
@@ -925,16 +939,134 @@ if defined HL_PORT_BUSY (
     exit /b 0
 )
 
-start "Hostline Local MCP Agent" /D "%HL_SOURCE_DIR%" cmd /k "npm run %HL_SCR_AGENT%"
+start "Hostline Local MCP Agent" /D "%HL_SOURCE_DIR%" cmd /k npm run %HL_SCR_AGENT% -- --data-dir "%HL_INSTALL_DIR%" --port %HL_PORT%
 set "HL_LAUNCHED=1"
-call :log "Launched Hostline agent in a separate window via: npm run %HL_SCR_AGENT%"
+call :log "Launched Hostline agent in a separate window via: npm run %HL_SCR_AGENT% -- --data-dir %HL_INSTALL_DIR% --port %HL_PORT%"
 echo     Waiting briefly for loopback health endpoint...
 powershell.exe -NoProfile -Command "$url='http://'+$env:HL_HOST+':'+$env:HL_PORT+'/api/v1/health'; for($i=0;$i -lt 10;$i++){ Start-Sleep -Milliseconds 500; try { $r=Invoke-RestMethod -Uri $url -TimeoutSec 2 -ErrorAction Stop; if($r.ok){ Write-Output ('HEALTHY|'+$r.data.version); exit 0 } } catch { } }; Write-Output 'PENDING'; exit 0" > "%HL_STEP_OUT%" 2>&1
 set "HL_HEALTH=PENDING"
 for /f "usebackq tokens=*" %%h in ("%HL_STEP_OUT%") do set "HL_HEALTH=%%h"
 call :flush_step_log "HL_DET_TMP"
-echo     Agent status   : %HL_HEALTH% (credentials sealed in vault.dpapi.json)
+echo     Agent status   : %HL_HEALTH% (credentials sealed in %HL_INSTALL_DIR%\vault.dpapi.json)
 call :print_summary_and_exit 0
+exit /b 0
+
+:: ============================================================================
+:: Adaptive Path Discovery (Read-Only) & Workspace Preparation Subroutines
+:: ============================================================================
+:set_install_paths
+set "HL_INSTALL_DIR=%~1"
+set "HL_SOURCE_DIR=%~1\source"
+set "HL_CONFIG_DIR=%~1\config"
+set "HL_CONFIG_FILE=%~1\config\agent.json"
+set "HL_LOG_DIR=%~1\logs"
+set "HL_BACKUP_DIR=%~1\backups"
+set "HL_TMP_DIR=%~1\tmp"
+exit /b 0
+
+:discover_install_candidates
+set "HL_DISC_STATUS="
+set "HL_DISC_PARAM1="
+set "HL_DISC_PARAM2="
+set "HL_AMBIG_COUNT=0"
+echo   Install location discovery (read-only):
+for /f "usebackq tokens=1,2,3,4,5 delims=|" %%a in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; function N([string]$p){ if([string]::IsNullOrWhiteSpace($p)){ return $null }; try { return [IO.Path]::GetFullPath($p).TrimEnd('\') } catch { return $null } }; function Clean([string]$s){ return ((($s -replace '[\r\n]+',' ') -replace '\|','/') -replace '\x22','\x27').Trim() }; function HasRP([string]$p){ if(-not $p -or -not (Test-Path -LiteralPath $p)){ return $false }; $it=Get-Item -LiteralPath $p -Force -ErrorAction Stop; return (($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) }; function TreeRP([string]$baseDir,[string]$cand){ $cur=N $baseDir; $root=N ([IO.Path]::GetPathRoot($cur)); while($cur -and -not [string]::Equals($cur,$root,[StringComparison]::OrdinalIgnoreCase)){ if(HasRP $cur){ return $cur }; $cur=N (Split-Path -Parent $cur) }; foreach($sub in @($cand,(Join-Path $cand 'source'),(Join-Path $cand 'config'),(Join-Path $cand 'logs'),(Join-Path $cand 'backups'),(Join-Path $cand 'tmp'),(Join-Path $cand 'config\agent.json'),(Join-Path $cand 'config\vault.dpapi.json'),(Join-Path $cand 'vault.dpapi.json'),(Join-Path $cand 'state.json'),(Join-Path $cand 'audit.jsonl'))){ if(HasRP $sub){ return $sub } }; return $null }; $blocked=@(); foreach($b in @($env:TEMP,$env:TMP,$env:ProgramFiles,${env:ProgramFiles(x86)},$env:ProgramData,$env:SystemRoot)){ $nb=N $b; if($nb){ $blocked+=$nb } }; function IsBlocked([string]$p){ foreach($b in $blocked){ if([string]::Equals($p,$b,[StringComparison]::OrdinalIgnoreCase) -or $p.StartsWith(($b+'\'),[StringComparison]::OrdinalIgnoreCase)){ return $true } }; return $false }; $docsRaw=if($env:HL_DOCUMENTS_DIR){$env:HL_DOCUMENTS_DIR}else{[Environment]::GetFolderPath('MyDocuments')}; $rawCands=@(@('LocalAppData',$env:LOCALAPPDATA),@('AppData',$env:APPDATA),@('UserProfile',$env:USERPROFILE),@('Documents',$docsRaw)); $seen=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); $existing=@(); $preferred=$null; $markers=@('source','config\agent.json','config\vault.dpapi.json','vault.dpapi.json','state.json','audit.jsonl','logs','backups'); foreach($rc in $rawCands){ $lbl=$rc[0]; $base=N $rc[1]; if(-not $base){ Write-Output ('CAND|'+$lbl+'|UNAVAILABLE|-|Environment path not defined'); continue }; $cand=Join-Path $base 'Hostline'; if(-not $seen.Add($cand)){ Write-Output ('CAND|'+$lbl+'|DUPLICATE|'+$cand+'|Same resolved path as higher-priority candidate'); continue }; if(IsBlocked $cand){ Write-Output ('CAND|'+$lbl+'|REJECTED|'+$cand+'|Protected or temporary system location disallowed'); continue }; $rp=TreeRP $base $cand; if($rp){ Write-Output ('CAND|'+$lbl+'|REPARSE_REJECTED|'+$cand+'|Reparse point or junction detected at '+(Clean $rp)); continue }; $found=@(); foreach($m in $markers){ if(Test-Path -LiteralPath (Join-Path $cand $m)){ $found+=$m } }; if($found.Count -gt 0){ $mCsv=($found -join ', '); $existing+=@([pscustomobject]@{Label=$lbl;Path=$cand;Markers=$mCsv}); Write-Output ('CAND|'+$lbl+'|EXISTING|'+$cand+'|Found '+$mCsv); continue }; if(Test-Path -LiteralPath $cand -PathType Leaf){ Write-Output ('CAND|'+$lbl+'|BLOCKED|'+$cand+'|Path exists as a file, not a directory'); continue }; if(-not (Test-Path -LiteralPath $base -PathType Container)){ Write-Output ('CAND|'+$lbl+'|PARENT_MISSING|'+$cand+'|Parent directory does not exist: '+$base); continue }; if(-not $preferred){ $preferred=[pscustomobject]@{Label=$lbl;Path=$cand} }; Write-Output ('CAND|'+$lbl+'|ELIGIBLE|'+$cand+'|Parent exists; not yet probed (read-only)') }; if($existing.Count -gt 1){ foreach($ex in $existing){ Write-Output ('AMBIG|'+$ex.Label+'|'+$ex.Path+'|'+$ex.Markers+'|') }; Write-Output 'RESULT|AMBIGUOUS|MULTIPLE|Multiple existing Hostline installations detected|' } elseif($existing.Count -eq 1){ Write-Output ('RESULT|EXISTING|'+$existing[0].Label+'|'+$existing[0].Path+'|'+$existing[0].Markers) } elseif($preferred){ Write-Output ('RESULT|FRESH|'+$preferred.Label+'|'+$preferred.Path+'|preferred') } else { Write-Output 'RESULT|NONE|NONE|No eligible per-user location found|' }" 2^>nul`) do (
+    if "%%a"=="CAND" (
+        echo     - %%b : %%c ^(%%d^) - %%e
+    ) else if "%%a"=="AMBIG" (
+        set /a "HL_AMBIG_COUNT+=1"
+        echo     [!] Ambiguous install #!HL_AMBIG_COUNT! (%%b^): %%c [%%d]
+    ) else if "%%a"=="RESULT" (
+        set "HL_DISC_STATUS=%%b"
+        set "HL_DISC_PARAM1=%%c"
+        set "HL_DISC_PARAM2=%%d"
+        set "HL_DISC_PARAM3=%%e"
+    )
+)
+echo.
+if not defined HL_DISC_STATUS (
+    echo     [ERROR] Failed to inspect candidate installation paths via PowerShell.
+    exit /b 1
+)
+if "%HL_DISC_STATUS%"=="AMBIGUOUS" (
+    echo     [ERROR] Multiple existing Hostline installations containing data were found.
+    echo             Hostline refuses to overwrite, merge, or create another copy.
+    echo             Recovery: Archive or remove the extra installation(s^) so only one
+    echo             remains, preserving your config, DPAPI vault, logs, and backups.
+    exit /b 1
+)
+if "%HL_DISC_STATUS%"=="NONE" (
+    echo     [ERROR] No safe per-user installation root is available across LocalAppData,
+    echo             AppData, UserProfile, or Documents (all unavailable or reparse points^).
+    echo             Recovery: Ensure at least one standard user folder exists cleanly.
+    exit /b 1
+)
+if "%HL_DISC_STATUS%"=="EXISTING" (
+    set "HL_INSTALL_MODE=existing"
+    set "HL_INSTALL_LABEL=!HL_DISC_PARAM1!"
+    call :set_install_paths "!HL_DISC_PARAM2!"
+    if exist "!HL_SOURCE_DIR!" set "HL_EXISTING_SRC=1"
+    if exist "!HL_CONFIG_FILE!" set "HL_EXISTING_CFG=1"
+    echo     [OK] Reusing existing installation: !HL_INSTALL_DIR!
+    echo          Detected data: !HL_DISC_PARAM3!
+    echo.
+    exit /b 0
+)
+set "HL_INSTALL_MODE=fresh"
+set "HL_INSTALL_LABEL=!HL_DISC_PARAM1!"
+call :set_install_paths "!HL_DISC_PARAM2!"
+echo     [OK] Preferred fresh root (unverified until install^): !HL_INSTALL_DIR!
+echo.
+exit /b 0
+
+:prepare_install_workspace
+set "HL_SEL_STATUS="
+set "HL_SEL_LABEL="
+set "HL_SEL_PATH="
+set "HL_CAND_DIAG="
+for /f "usebackq tokens=1,2,3,4,5 delims=|" %%a in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; function N([string]$p){ if([string]::IsNullOrWhiteSpace($p)){ return $null }; try { return [IO.Path]::GetFullPath($p).TrimEnd('\') } catch { return $null } }; function Clean([string]$s){ return ((($s -replace '[\r\n]+',' ') -replace '\|','/') -replace '\x22','\x27').Trim() }; function HasRP([string]$p){ if(-not $p -or -not (Test-Path -LiteralPath $p)){ return $false }; $it=Get-Item -LiteralPath $p -Force -ErrorAction Stop; return (($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) }; function TreeRP([string]$baseDir,[string]$cand){ $cur=N $baseDir; $root=N ([IO.Path]::GetPathRoot($cur)); while($cur -and -not [string]::Equals($cur,$root,[StringComparison]::OrdinalIgnoreCase)){ if(HasRP $cur){ return $cur }; $cur=N (Split-Path -Parent $cur) }; foreach($sub in @($cand,(Join-Path $cand 'source'),(Join-Path $cand 'config'),(Join-Path $cand 'logs'),(Join-Path $cand 'backups'),(Join-Path $cand 'tmp'),(Join-Path $cand 'config\agent.json'),(Join-Path $cand 'config\vault.dpapi.json'),(Join-Path $cand 'vault.dpapi.json'),(Join-Path $cand 'state.json'),(Join-Path $cand 'audit.jsonl'))){ if(HasRP $sub){ return $sub } }; return $null }; $blocked=@(); foreach($b in @($env:TEMP,$env:TMP,$env:ProgramFiles,${env:ProgramFiles(x86)},$env:ProgramData,$env:SystemRoot)){ $nb=N $b; if($nb){ $blocked+=$nb } }; function IsBlocked([string]$p){ foreach($b in $blocked){ if([string]::Equals($p,$b,[StringComparison]::OrdinalIgnoreCase) -or $p.StartsWith(($b+'\'),[StringComparison]::OrdinalIgnoreCase)){ return $true } }; return $false }; function TryPrep([string]$lbl,[string]$baseDir,[string]$cand){ $created=New-Object System.Collections.Generic.List[string]; try { if(-not $baseDir){ throw [ArgumentException]::new('Environment location is not defined.') }; if(IsBlocked $cand){ throw [UnauthorizedAccessException]::new('Protected or temporary system location is disallowed.') }; $rp=TreeRP $baseDir $cand; if($rp){ throw [IO.IOException]::new('Unsafe reparse point or junction detected: '+$rp) }; if(-not (Test-Path -LiteralPath $baseDir -PathType Container)){ throw [IO.DirectoryNotFoundException]::new('Unavailable parent directory: '+$baseDir) }; if(Test-Path -LiteralPath $cand -PathType Leaf){ throw [IO.IOException]::new('Target path already exists as a file: '+$cand) }; $reqs=@($cand,(Join-Path $cand 'config'),(Join-Path $cand 'logs'),(Join-Path $cand 'backups'),(Join-Path $cand 'tmp')); foreach($d in $reqs){ $ex=Test-Path -LiteralPath $d -PathType Container; $null=[System.IO.Directory]::CreateDirectory($d); if(-not (Test-Path -LiteralPath $d -PathType Container)){ throw [IO.IOException]::new('Directory verification failed: '+$d) }; if(HasRP $d){ throw [IO.IOException]::new('Directory is a reparse point: '+$d) }; if(-not $ex){ $created.Add($d) } }; foreach($pd in @($cand,(Join-Path $cand 'tmp'))){ $pf=Join-Path $pd ('.hostline-write-probe-'+[Guid]::NewGuid().ToString('N')+'.tmp'); $b=[Text.UTF8Encoding]::new($false).GetBytes('hostline-probe'); $fs=[IO.File]::Open($pf,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $fs.Write($b,0,$b.Length); $fs.Flush() } finally { $fs.Dispose() }; if(-not (Test-Path -LiteralPath $pf -PathType Leaf)){ throw [IO.IOException]::new('Write probe did not persist: '+$pf) }; [IO.File]::Delete($pf) }; return @{ok=$true;msg='Created, verified, and write-probed'} } catch { for($i=$created.Count-1; $i -ge 0; $i--){ $cd=$created[$i]; try { if((Test-Path -LiteralPath $cd -PathType Container) -and @(Get-ChildItem -LiteralPath $cd -Force -ErrorAction SilentlyContinue).Count -eq 0){ Remove-Item -LiteralPath $cd -Force -ErrorAction SilentlyContinue } } catch {} }; return @{ok=$false;msg=Clean($_.Exception.GetType().Name+': '+$_.Exception.Message)} } }; $docsRaw=if($env:HL_DOCUMENTS_DIR){$env:HL_DOCUMENTS_DIR}else{[Environment]::GetFolderPath('MyDocuments')}; $rawCands=@(@('LocalAppData',$env:LOCALAPPDATA),@('AppData',$env:APPDATA),@('UserProfile',$env:USERPROFILE),@('Documents',$docsRaw)); $seen=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); $markers=@('source','config\agent.json','config\vault.dpapi.json','vault.dpapi.json','state.json','audit.jsonl','logs','backups'); $existing=@(); $cands=@(); foreach($rc in $rawCands){ $lbl=$rc[0]; $base=N $rc[1]; if(-not $base){ $cands+=@([pscustomobject]@{Label=$lbl;Base=$null;Path='-'}); continue }; $cand=Join-Path $base 'Hostline'; if(-not $seen.Add($cand)){ continue }; $cands+=@([pscustomobject]@{Label=$lbl;Base=$base;Path=$cand}); if(-not (TreeRP $base $cand) -and -not (IsBlocked $cand)){ foreach($m in $markers){ if(Test-Path -LiteralPath (Join-Path $cand $m)){ $existing+=@([pscustomobject]@{Label=$lbl;Base=$base;Path=$cand}); break } } } }; if($existing.Count -gt 1){ Write-Output 'SELECTED|FAIL|AMBIGUOUS|Multiple existing installations detected during preparation'; exit 1 }; if($existing.Count -eq 1){ $ex=$existing[0]; $r=TryPrep $ex.Label $ex.Base $ex.Path; if($r.ok){ Write-Output ('ATTEMPT|'+$ex.Label+'|'+$ex.Path+'|OK|'+$r.msg); Write-Output ('SELECTED|OK|'+$ex.Label+'|'+$ex.Path+'|existing') } else { Write-Output ('ATTEMPT|'+$ex.Label+'|'+$ex.Path+'|FAIL|'+$r.msg); Write-Output ('SELECTED|FAIL|'+$ex.Label+'|'+$ex.Path+'|'+$r.msg) }; exit 0 }; foreach($c in $cands){ $r=TryPrep $c.Label $c.Base $c.Path; if($r.ok){ Write-Output ('ATTEMPT|'+$c.Label+'|'+$c.Path+'|OK|'+$r.msg); Write-Output ('SELECTED|OK|'+$c.Label+'|'+$c.Path+'|fresh'); exit 0 } else { Write-Output ('ATTEMPT|'+$c.Label+'|'+$c.Path+'|FAIL|'+$r.msg) } }; Write-Output 'SELECTED|FAIL|ALL|-|All per-user candidate directories failed verification'" 2^>nul`) do (
+    if "%%a"=="ATTEMPT" (
+        if "%%d"=="OK" (
+            echo     [OK]   %%b ^(%%c^) - %%e
+        ) else (
+            echo     [WARN] %%b ^(%%c^) failed: %%e
+        )
+        set "HL_CAND_DIAG=!HL_CAND_DIAG! [%%b: %%d - %%e]"
+    ) else if "%%a"=="SELECTED" (
+        set "HL_SEL_STATUS=%%b"
+        set "HL_SEL_LABEL=%%c"
+        set "HL_SEL_PATH=%%d"
+        set "HL_LAST_CREATE_ERR=%%e"
+    )
+)
+
+if not "%HL_SEL_STATUS%"=="OK" (
+    echo.
+    echo     [ERROR] Failed to prepare a verified, writable Hostline directory.
+    if defined HL_LAST_CREATE_ERR echo             Last error: !HL_LAST_CREATE_ERR!
+    echo             Recovery steps:
+    echo               1. Check Windows Defender Controlled Folder Access or antivirus rules.
+    echo               2. Verify NTFS write permissions on your user profile / AppData folders.
+    echo               3. Remove any conflicting files or junctions named "Hostline".
+    echo               4. Re-run %~nx0 after resolving directory access.
+    exit /b 1
+)
+
+set "HL_INSTALL_LABEL=!HL_SEL_LABEL!"
+if "!HL_LAST_CREATE_ERR!"=="existing" (
+    set "HL_INSTALL_MODE=existing"
+) else (
+    set "HL_INSTALL_MODE=fresh"
+)
+call :set_install_paths "!HL_SEL_PATH!"
+if exist "!HL_SOURCE_DIR!" ( set "HL_EXISTING_SRC=1" ) else ( set "HL_EXISTING_SRC=0" )
+if exist "!HL_CONFIG_FILE!" ( set "HL_EXISTING_CFG=1" ) else ( set "HL_EXISTING_CFG=0" )
+echo     [OK] Active installation root: !HL_INSTALL_DIR!
+exit /b 0
+
+:revalidate_install_paths
+powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; function N([string]$p){ if([string]::IsNullOrWhiteSpace($p)){ return $null }; return [IO.Path]::GetFullPath($p).TrimEnd('\') }; function HasRP([string]$p){ if(-not $p -or -not (Test-Path -LiteralPath $p)){ return $false }; return (((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) }; $root=N $env:HL_INSTALL_DIR; if(-not $root){ exit 10 }; foreach($b in @($env:TEMP,$env:TMP,$env:ProgramFiles,${env:ProgramFiles(x86)},$env:ProgramData,$env:SystemRoot)){ $nb=N $b; if($nb -and ([string]::Equals($root,$nb,[StringComparison]::OrdinalIgnoreCase) -or $root.StartsWith(($nb+'\'),[StringComparison]::OrdinalIgnoreCase))){ exit 11 } }; $docsRaw=if($env:HL_DOCUMENTS_DIR){$env:HL_DOCUMENTS_DIR}else{[Environment]::GetFolderPath('MyDocuments')}; $allowed=@($env:LOCALAPPDATA,$env:APPDATA,$env:USERPROFILE,$docsRaw) | ForEach-Object { N $_ } | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Hostline' }; if(-not ($allowed | Where-Object { [string]::Equals($_,$root,[StringComparison]::OrdinalIgnoreCase) })){ exit 12 }; if(-not (Test-Path -LiteralPath $root -PathType Container)){ exit 13 }; $baseDir=Split-Path -Parent $root; $drv=N ([IO.Path]::GetPathRoot($baseDir)); $cur=N $baseDir; while($cur -and -not [string]::Equals($cur,$drv,[StringComparison]::OrdinalIgnoreCase)){ if(HasRP $cur){ exit 14 }; $cur=N (Split-Path -Parent $cur) }; $pairs=@(@($env:HL_SOURCE_DIR,(Join-Path $root 'source')),@($env:HL_CONFIG_DIR,(Join-Path $root 'config')),@($env:HL_CONFIG_FILE,(Join-Path $root 'config\agent.json')),@($env:HL_LOG_DIR,(Join-Path $root 'logs')),@($env:HL_BACKUP_DIR,(Join-Path $root 'backups')),@($env:HL_TMP_DIR,(Join-Path $root 'tmp'))); foreach($pr in $pairs){ if(-not [string]::Equals((N $pr[0]),$pr[1],[StringComparison]::OrdinalIgnoreCase)){ exit 15 }; if(HasRP $pr[1]){ exit 16 } }; foreach($s in @($root,(Join-Path $root 'vault.dpapi.json'),(Join-Path $root 'config\vault.dpapi.json'))){ if(HasRP $s){ exit 17 } }; exit 0" >nul 2>&1
+if errorlevel 1 exit /b 1
 exit /b 0
 
 :: ============================================================================
@@ -950,14 +1082,20 @@ if "%HL_DID_BACKUP%"=="0" (
 echo.
 echo     [ROLLBACK] Post-promotion step failed (%HL_INSTALL_STAGE%^). Restoring previous source...
 call :log "ROLLBACK: Starting post-promotion rollback (stage=%HL_INSTALL_STAGE%)"
-powershell.exe -NoProfile -Command "try { $ErrorActionPreference='Stop'; if (-not (Test-Path -LiteralPath $env:HL_BACKUP_SRC_DIR)) { throw 'Backup source directory is missing.' }; $bItem = Get-Item -LiteralPath $env:HL_BACKUP_SRC_DIR -Force; if (($bItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Backup source path is a reparse point.' }; if (Test-Path -LiteralPath $env:HL_SOURCE_DIR) { $sItem = Get-Item -LiteralPath $env:HL_SOURCE_DIR -Force; if (($sItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Active source path is a reparse point.' }; Move-Item -LiteralPath $env:HL_SOURCE_DIR -Destination $env:HL_FAILED_SRC_DIR -ErrorAction Stop }; Move-Item -LiteralPath $env:HL_BACKUP_SRC_DIR -Destination $env:HL_SOURCE_DIR -ErrorAction Stop; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }" > "%HL_STEP_OUT%" 2>&1
+call :revalidate_install_paths
+if errorlevel 1 (
+    call :log "ROLLBACK ABORTED: Install path failed safety revalidation."
+    echo     [ERROR] Rollback aborted because install paths failed revalidation.
+    exit /b 1
+)
+powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; if (-not (Test-Path -LiteralPath $env:HL_BACKUP_SRC_DIR)) { throw 'Backup source directory is missing.' }; $bItem = Get-Item -LiteralPath $env:HL_BACKUP_SRC_DIR -Force; if (($bItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Backup source path is a reparse point.' }; if (Test-Path -LiteralPath $env:HL_SOURCE_DIR) { $sItem = Get-Item -LiteralPath $env:HL_SOURCE_DIR -Force; if (($sItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Active source path is a reparse point.' }; Move-Item -LiteralPath $env:HL_SOURCE_DIR -Destination $env:HL_FAILED_SRC_DIR -ErrorAction Stop }; Move-Item -LiteralPath $env:HL_BACKUP_SRC_DIR -Destination $env:HL_SOURCE_DIR -ErrorAction Stop; exit 0 } catch { Write-Error ($_.Exception.GetType().Name + ': ' + $_.Exception.Message); exit 1 }" > "%HL_STEP_OUT%" 2>&1
 if errorlevel 1 (
     call :flush_step_log "HL_RB_ERR"
-    call :log "ROLLBACK FAILED: !HL_RB_ERR! | backup=%HL_BACKUP_SRC_DIR% | failed=%HL_FAILED_SRC_DIR%"
+    call :log "ROLLBACK FAILED: !HL_RB_ERR! | backup=!HL_BACKUP_SRC_DIR! | failed=!HL_FAILED_SRC_DIR!"
     echo     [ERROR] Automatic rollback failed: !HL_RB_ERR!
-    echo             Previous backup : %HL_BACKUP_SRC_DIR%
-    echo             Active source   : %HL_SOURCE_DIR%
-    echo             Failed preserve : %HL_FAILED_SRC_DIR%
+    echo             Previous backup : !HL_BACKUP_SRC_DIR!
+    echo             Active source   : !HL_SOURCE_DIR!
+    echo             Failed preserve : !HL_FAILED_SRC_DIR!
     exit /b 1
 )
 call :flush_step_log "HL_DET_TMP"
@@ -994,27 +1132,28 @@ echo.
 echo   Paths:
 echo     Release ref      : %HL_RELEASE_REF% (%HL_REF_KIND%)
 echo     Archive SHA-256  : %HL_ACTUAL_SHA256% (%HL_SHA256_SOURCE%)
+echo     Install root     : %HL_INSTALL_DIR% (%HL_INSTALL_LABEL%)
 echo     Source directory : %HL_SOURCE_DIR%
 echo     Config file      : %HL_CONFIG_FILE%
 if "%HL_ROLLED_BACK%"=="1" (
     echo     Rollback status  : RESTORED previous source
-    echo     Failed build dir : %HL_FAILED_SRC_DIR%
+    echo     Failed build dir : !HL_FAILED_SRC_DIR!
 ) else if "%HL_DID_BACKUP%"=="1" (
-    echo     Previous backup  : %HL_BACKUP_SRC_DIR%
+    echo     Previous backup  : !HL_BACKUP_SRC_DIR!
 )
 echo     Install log      : %HL_LOG_FILE%
 echo.
 if "%S_CODE%"=="0" (
     echo   Next steps:
-    if "%HL_LAUNCHED%"=="0" echo     - Start agent : pushd "%HL_SOURCE_DIR%" ^&^& npm run %HL_SCR_AGENT%
-    echo     - Lifecycle   : powershell -ExecutionPolicy Bypass -File "%HL_SOURCE_DIR%\agent\hostline-lifecycle.ps1" -Action status
-    echo     - Reveal keys : node "%HL_SOURCE_DIR%\agent\hostline-agent.mjs" --reveal-vault
-    echo     - Live UI     : https://hostline.vercel.app/live (tokens stay sealed in vault.dpapi.json^)
+    if "!HL_LAUNCHED!"=="0" echo     - Start agent : pushd "!HL_SOURCE_DIR!" ^&^& npm run !HL_SCR_AGENT! -- --data-dir "!HL_INSTALL_DIR!" --port !HL_PORT!
+    echo     - Lifecycle   : powershell -ExecutionPolicy Bypass -File "!HL_SOURCE_DIR!\agent\hostline-lifecycle.ps1" -Action status
+    echo     - Reveal keys : node "!HL_SOURCE_DIR!\agent\hostline-agent.mjs" --data-dir "!HL_INSTALL_DIR!" --reveal-vault
+    echo     - Live UI     : https://hostline.vercel.app/live (tokens stay sealed in !HL_INSTALL_DIR!\vault.dpapi.json^)
     echo     - Uninstall   : run hostline-uninstall.bat (never removes Node.js or user projects^)
 ) else (
     echo   Troubleshooting:
-    echo     - Inspect the redacted log above: %HL_LOG_FILE%
-    echo     - Checksum errors: verify the published SHA-256 for %HL_RELEASE_REF% or pass --sha256 ^<64-hex^>.
+    echo     - Inspect the redacted log above: !HL_LOG_FILE!
+    echo     - Checksum errors: verify the published SHA-256 for !HL_RELEASE_REF! or pass --sha256 ^<64-hex^>.
     echo     - Network/proxy errors: verify HTTPS access to github.com, bun.sh, and registry.npmjs.org.
     echo     - PowerShell errors: confirm Windows PowerShell 5.1+ is enabled.
     echo     - Port conflicts: re-run with --port ^<free-port^> (e.g. 48722^).
@@ -1030,7 +1169,8 @@ exit /b %S_CODE%
 echo   +--------------------------------------------------------------------+
 echo   ^|  Discovery Complete (read-only mode)                               ^|
 echo   +--------------------------------------------------------------------+
-echo   No directories, downloads, logs, or dependencies were modified.
+echo   Selected / preferred root: %HL_INSTALL_DIR% (%HL_INSTALL_LABEL%)
+echo   No directories, probe files, downloads, logs, or dependencies were modified.
 echo.
 call :maybe_pause
 endlocal
@@ -1075,18 +1215,18 @@ exit /b 0
 set "FL_OUT_VAR=%~1"
 set "%FL_OUT_VAR%=see install log"
 if not exist "%HL_STEP_OUT%" exit /b 0
-for /f "usebackq tokens=*" %%m in (`powershell.exe -NoProfile -Command "$ErrorActionPreference='SilentlyContinue'; $lines = Get-Content -LiteralPath $env:HL_STEP_OUT; $last = 'no output'; foreach ($l in $lines) { $r = [regex]::Replace([string]$l, '(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]+', '$1[REDACTED]'); $r = [regex]::Replace($r, '(?i)((?:token|secret|password|apikey|api_key|csrf|authorization)[a-z0-9_]*[\x22\x27]?\s*[:=]\s*[\x22\x27]?)[^\x22\x27\s,;]+', '$1[REDACTED]'); $r = [regex]::Replace($r, '(https?://)[^/\s:@]+:[^/\s@]+@', '$1[REDACTED]@'); if ($env:HL_LOG_FILE) { Add-Content -LiteralPath $env:HL_LOG_FILE -Value $r -Encoding UTF8 }; $t = $r.Trim(); if ($t -and $t -notmatch '^npm (warn|notice)') { $last = $t } }; Remove-Item -LiteralPath $env:HL_STEP_OUT -Force; if ($last.Length -gt 90) { $last = $last.Substring(0, 90) + '...' }; Write-Output $last" 2^>nul`) do (
+for /f "usebackq tokens=*" %%m in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='SilentlyContinue'; $lines = Get-Content -LiteralPath $env:HL_STEP_OUT -Encoding UTF8; $last = 'no output'; foreach ($l in $lines) { $r = [regex]::Replace([string]$l, '(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]+', '$1[REDACTED]'); $r = [regex]::Replace($r, '(?i)((?:token|secret|password|apikey|api_key|csrf|authorization)[a-z0-9_]*[\x22\x27]?\s*[:=]\s*[\x22\x27]?)[^\x22\x27\s,;]+', '$1[REDACTED]'); $r = [regex]::Replace($r, '(https?://)[^/\s:@]+:[^/\s@]+@', '$1[REDACTED]@'); if ($env:HL_LOG_FILE) { Add-Content -LiteralPath $env:HL_LOG_FILE -Value $r -Encoding UTF8 }; $t = $r.Trim(); if ($t -and $t -notmatch '^npm (warn|notice)') { $last = $t } }; Remove-Item -LiteralPath $env:HL_STEP_OUT -Force; if ($last.Length -gt 90) { $last = $last.Substring(0, 90) + '...' }; Write-Output $last" 2^>nul`) do (
     set "%FL_OUT_VAR%=%%m"
 )
 if exist "%HL_STEP_OUT%" del /f /q "%HL_STEP_OUT%" >nul 2>&1
 exit /b 0
 
 :cleanup_tmp
-if defined HL_ZIP_FILE if exist "%HL_ZIP_FILE%" del /f /q "%HL_ZIP_FILE%" >nul 2>&1
-if defined HL_CHECKSUM_FILE if exist "%HL_CHECKSUM_FILE%" del /f /q "%HL_CHECKSUM_FILE%" >nul 2>&1
-if defined HL_STEP_OUT if exist "%HL_STEP_OUT%" del /f /q "%HL_STEP_OUT%" >nul 2>&1
-if defined HL_STAGE_DIR if exist "%HL_STAGE_DIR%" (
-    powershell.exe -NoProfile -Command "if (Test-Path -LiteralPath $env:HL_STAGE_DIR) { Remove-Item -LiteralPath $env:HL_STAGE_DIR -Recurse -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+if defined HL_ZIP_FILE if exist "!HL_ZIP_FILE!" del /f /q "!HL_ZIP_FILE!" >nul 2>&1
+if defined HL_CHECKSUM_FILE if exist "!HL_CHECKSUM_FILE!" del /f /q "!HL_CHECKSUM_FILE!" >nul 2>&1
+if defined HL_STEP_OUT if exist "!HL_STEP_OUT!" del /f /q "!HL_STEP_OUT!" >nul 2>&1
+if defined HL_STAGE_DIR if exist "!HL_STAGE_DIR!" (
+    powershell.exe -NoProfile -Command "if (Test-Path -LiteralPath $env:HL_STAGE_DIR) { $it=Get-Item -LiteralPath $env:HL_STAGE_DIR -Force; if (($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) { Remove-Item -LiteralPath $env:HL_STAGE_DIR -Recurse -Force -ErrorAction SilentlyContinue } }" >nul 2>&1
 )
 exit /b 0
 
@@ -1096,12 +1236,12 @@ set "FX_MSG=%~2"
 call :log "ERROR [%FX_STAGE%]: %FX_MSG%"
 call :log "STATUS: FAILED (stage=%FX_STAGE%)"
 echo.
-echo     [ERROR] %FX_MSG%
-if defined HL_LOG_FILE echo             Log file: %HL_LOG_FILE%
+echo     [ERROR] !FX_MSG!
+if defined HL_LOG_FILE echo             Log file: !HL_LOG_FILE!
 if "%HL_ROLLED_BACK%"=="1" (
-    echo             Previous source restored to: %HL_SOURCE_DIR%
-) else if "%HL_DID_BACKUP%"=="1" if exist "%HL_BACKUP_SRC_DIR%" (
-    echo             Previous source backup preserved: %HL_BACKUP_SRC_DIR%
+    echo             Previous source restored to: !HL_SOURCE_DIR!
+) else if "%HL_DID_BACKUP%"=="1" if exist "!HL_BACKUP_SRC_DIR!" (
+    echo             Previous source backup preserved: !HL_BACKUP_SRC_DIR!
 )
 echo.
 call :cleanup_tmp
@@ -1181,10 +1321,11 @@ set "%D_VER_VAR%=!D_PARSED!"
 exit /b 0
 
 :log
-if "%HL_LOGGING%"=="1" if defined HL_LOG_FILE (
-    for /f "usebackq tokens=*" %%d in (`powershell.exe -NoProfile -Command "Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK'" 2^>nul`) do set "L_TS=%%d"
-    echo [!L_TS!] %~1>> "%HL_LOG_FILE%" 2>nul
-)
+if not "%HL_LOGGING%"=="1" exit /b 0
+if not defined HL_LOG_FILE exit /b 0
+set "HL_LOG_MSG=%~1"
+powershell.exe -NoProfile -Command "$ts=Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK'; Add-Content -LiteralPath $env:HL_LOG_FILE -Value ('['+$ts+'] '+$env:HL_LOG_MSG) -Encoding UTF8" >nul 2>&1
+set "HL_LOG_MSG="
 exit /b 0
 
 :validate_port
