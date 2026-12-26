@@ -29,146 +29,134 @@ export const DOC_PAGES: DocPageData[] = [
     slug: 'installation',
     title: 'Installation',
     summary:
-      'Complete walkthrough of the discovery-first Windows bootstrapper, verification checks, and post-install setup.',
+      'Step-by-step guide to downloading, running the one-time Windows setup, and opening your Desktop Controller.',
     updatedAt: 'December 2026',
     readingTime: '4 min read',
     sections: [
       {
-        heading: 'How the Windows bootstrapper works',
+        heading: 'How the one-time setup works',
         paragraphs: [
-          `Hostline ships a single readable batch script (${BRAND.installerFilename}) designed for Windows 10 (22H2+) and Windows 11 (x64 and arm64). It inspects your environment first, explains every directory and port it plans to use, and stops for explicit confirmation before writing anything to disk.`,
-          'The script never silently crawls personal directories, never modifies Windows Defender rules, and never terminates unrelated processes occupying port 48721.',
+          `Hostline uses a single plain-text Windows setup script (${BRAND.installerFilename}) built for Windows 10 (22H2+) and Windows 11. It checks your system first, shows every planned folder and port clearly, and waits for you to type yes before changing anything.`,
+          'No administrator rights are needed. It keeps your existing files untouched, creates a single Desktop shortcut named Hostline, and cleans up automatically if an update ever fails.',
         ],
         bullets: [
-          'Verifies Windows version and CPU architecture (AMD64 or ARM64).',
-          'Reads volume metadata only (drive letter, label, filesystem, total and free bytes).',
-          'Checks availability of Node.js, Git, PowerShell 7, winget, and Google Chrome.',
-          'Probes loopback port 127.0.0.1:48721 for conflicts without killing existing PIDs.',
-          'Creates %LOCALAPPDATA%\\Hostline only after explicit "yes" confirmation.',
-          'Offers an optional Desktop shortcut using hostline.ico.',
+          'Checks Windows version, PowerShell, and Node.js 20+ (offers guided winget setup if missing).',
+          'Finds a safe writable folder automatically across LocalAppData, AppData, UserProfile, or Documents.',
+          'Verifies port 48721 is free without closing any of your running programs.',
+          'Locks generated tokens inside Windows DPAPI encryption (vault.dpapi.json).',
+          'Creates a single Hostline icon on your Desktop to start, stop, update, or scan tools anytime.',
         ],
       },
       {
-        heading: 'Current preview release boundary',
+        heading: 'Optional: verify the setup file locally',
         paragraphs: [
-          `The downloadable ${BRAND.installerFilename} in version ${BRAND.version} is a preview discovery bootstrapper. Signed native binaries are not automatically fetched from a remote server until release signing infrastructure is published.`,
+          `You can inspect ${BRAND.installerFilename} in Notepad before running it or check its local SHA-256 fingerprint in PowerShell:`,
         ],
         code: {
-          label: 'PowerShell — Verify checksum before installing native release',
+          label: 'PowerShell — Check file fingerprint',
           language: 'powershell',
-          content: `Get-FileHash .\\${BRAND.installerFilename} -Algorithm SHA256
-Get-Content .\\checksums.txt`,
+          content: `Get-FileHash .\\${BRAND.installerFilename} -Algorithm SHA256`,
         },
       },
       {
-        heading: 'Clean uninstall',
+        heading: 'Easy uninstall',
         paragraphs: [
-          `Running ${BRAND.uninstallerFilename} removes %LOCALAPPDATA%\\Hostline and the optional Desktop shortcut after asking for confirmation. User repositories, documents, and unrelated Windows services are left intact.`,
+          `Run ${BRAND.uninstallerFilename} anytime to remove the Hostline folder and Desktop shortcut after confirmation. Your personal project folders and Windows settings are never deleted.`,
         ],
       },
     ],
   },
   {
     slug: 'security',
-    title: 'Security Model',
+    title: 'Privacy & Safety',
     summary:
-      'Architectural security controls: loopback binding, DPAPI secrets, origin validation, CSRF tokens, allowlists, and policy enforcement.',
+      'How Hostline keeps AI access private on your computer with approved folders, separate app keys, and confirmation prompts.',
     updatedAt: 'December 2026',
-    readingTime: '6 min read',
+    readingTime: '5 min read',
     sections: [
       {
-        heading: 'Loopback-only by default',
+        heading: 'Private to your computer by default',
         paragraphs: [
-          `The native Hostline agent binds strictly to ${BRAND.loopbackHost}:${BRAND.defaultPort}. No LAN socket, UPnP mapping, or remote relay tunnel is opened at install time. Exposure beyond loopback requires manual opt-in and TLS configuration.`,
+          `Hostline runs only on ${BRAND.loopbackHost}:${BRAND.defaultPort}. No internet relay, remote tunnel, or cloud account is turned on.`,
         ],
         table: {
-          headers: ['Control', 'Default state', 'Enforcement layer'],
+          headers: ['Safety rule', 'Default setting', 'What it does'],
           rows: [
-            ['Bind address', `${BRAND.loopbackHost}:${BRAND.defaultPort}`, 'Agent HTTP listener'],
-            ['Remote tunnel', 'Disabled', 'Tunnel manager'],
-            ['Allowed directories', 'Empty list (0 roots)', 'Canonical path resolver'],
-            ['CSRF protection', 'Required on mutations', 'HTTP middleware'],
-            ['Origin validation', 'Exact dashboard origin', 'HTTP middleware'],
-            ['Secret storage', 'Windows DPAPI (CurrentUser)', 'Vault service'],
+            ['Local address', `${BRAND.loopbackHost}:${BRAND.defaultPort}`, 'Only apps on this PC can talk to Hostline'],
+            ['Remote sharing', 'Off', 'Blocks incoming internet traffic unless you enable a tunnel'],
+            ['Shared folders', 'None (empty list)', 'AI apps cannot read files until you add a folder'],
+            ['Write & delete guard', 'Ask first', 'Shows an approval card before modifying or deleting files'],
+            ['Key storage', 'Windows DPAPI', 'Encrypts saved access keys under your Windows user profile'],
           ],
         },
       },
       {
-        heading: 'Directory allowlists and canonical checks',
+        heading: 'Folder boundary checks',
         paragraphs: [
-          'Every filesystem tool resolves symlinks, Windows directory junctions, and relative traversal segments (..) before evaluating access against your allowlist. Requests targeting paths outside approved roots return PATH_OUTSIDE_ALLOWLIST immediately.',
+          'Every time an AI app asks to read or save a file, Hostline resolves shortcuts, junctions, and relative paths right before running the action. Anything pointing outside your approved folders is blocked automatically.',
         ],
       },
       {
-        heading: 'Command execution policies',
+        heading: 'Command and app controls',
         paragraphs: [
-          'Commands pass through a policy filter before spawning a child shell. Elevated runs, destructive recursive deletes, registry mutations, and remote download-and-execute patterns are either blocked or routed to an interactive confirmation prompt.',
-          'Each AI client holds its own revocable token, session ID, timeout budget, and tool category permissions. Revoking one client immediately stops its queued calls without disrupting other clients.',
+          'Only programs you specifically allow can be started, and each AI app (ChatGPT, Claude, Codex, Antigravity) uses its own separate token so pausing one never disrupts the others.',
         ],
       },
     ],
   },
   {
     slug: 'architecture',
-    title: 'Architecture',
+    title: 'How It Works',
     summary:
-      'Separation between the public site, local Chrome dashboard, shared protocol contracts, and the native Windows agent.',
+      'Simple overview of how the browser dashboard, local safety agent, and Windows tools work together.',
     updatedAt: 'December 2026',
-    readingTime: '5 min read',
+    readingTime: '4 min read',
     sections: [
       {
-        heading: 'Four-layer workspace structure',
+        heading: 'Three clean parts',
         paragraphs: [
-          'Hostline separates presentation, transport contracts, and host execution so that the browser interface never assumes direct operating-system privileges.',
+          'Hostline separates the browser control panel from your Windows machine so web pages never get direct system access without your local agent checking every step first.',
         ],
         table: {
-          headers: ['Layer', 'Location', 'Responsibility'],
+          headers: ['Part', 'Folder', 'Role'],
           rows: [
-            ['Web frontend & docs', 'src/', 'Public marketing site, docs, installer page, and sample dashboard preview.'],
-            ['Protocol contracts', 'packages/protocol/', 'Strict TypeScript envelopes, events, MCP schemas, and error codes.'],
-            ['Agent adapter', 'packages/agent-stub/', 'Authenticated loopback HTTP + SSE client (zero mock fallbacks).'],
-            ['Windows installer', 'public/installers/', 'Discovery-first batch bootstrapper and uninstaller scripts.'],
+            ['Web console & docs', 'src/', 'Clean dashboard UI, guides, installer page, and safe offline preview.'],
+            ['Local Windows agent', 'agent/', 'Runs on 127.0.0.1:48721, checks folder & command rules, and encrypts keys.'],
+            ['Windows setup scripts', 'public/installers/', 'Readable one-time installer, Desktop controller, and uninstaller.'],
           ],
         },
       },
       {
-        heading: 'Multi-client execution isolation',
+        heading: 'Closing Chrome does not stop the agent',
         paragraphs: [
-          'ChatGPT, Claude, Codex, Gemini, and custom MCP clients connect via independent authenticated sessions. Each client maintains its own request queue, execution context, working directory defaults, timeout limit, cancellation handle, and audit trail.',
-          'Write operations targeting overlapping file paths are serialized by a path-scoped advisory lock inside the native agent to prevent corrupted partial writes.',
-        ],
-      },
-      {
-        heading: 'Browser tab vs. background agent lifecycle',
-        paragraphs: [
-          'Closing the Chrome tab displaying the Hostline dashboard never stops the Windows background agent. The dashboard registers a beforeunload guard whenever active terminals or tool calls are running, and cleanly reconnects via SSE after a refresh.',
+          'You can close the Hostline Chrome tab anytime while your AI apps continue working safely. Opening your Desktop shortcut brings the dashboard right back.',
         ],
       },
     ],
   },
   {
     slug: 'integrations',
-    title: 'AI Client Integrations',
+    title: 'AI Client Setup',
     summary:
-      'Configure ChatGPT, Claude, Codex, Gemini, and compatible MCP clients using independent scoped tokens.',
+      'Connect ChatGPT, Claude Desktop, Codex CLI, and Antigravity CLI with separate permission scopes.',
     updatedAt: 'December 2026',
-    readingTime: '5 min read',
+    readingTime: '4 min read',
     sections: [
       {
-        heading: 'Transport options',
+        heading: 'One-click config generator in the dashboard',
         paragraphs: [
-          `Hostline supports MCP protocol revision ${BRAND.protocolVersion} over Streamable HTTP (recommended for concurrent desktop clients) and a lightweight stdio bridge wrapper for local CLI tools.`,
+          `Inside the HTML console (/html-dev or /live), open AI Clients to copy or download a ready-made config file for ChatGPT, Claude Desktop, Codex CLI, or Antigravity CLI using protocol revision ${BRAND.protocolVersion}.`,
         ],
         code: {
-          label: 'Example MCP client entry (Claude Desktop / compatible stdio host)',
+          label: 'Example config for Claude Desktop',
           language: 'json',
           content: `{
   "mcpServers": {
     "hostline-local": {
-      "command": "C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Hostline\\\\bin\\\\hostline-stdio.exe",
-      "args": ["--endpoint", "http://${BRAND.loopbackHost}:${BRAND.defaultPort}/mcp"],
+      "command": "node",
+      "args": ["C:\\\\Users\\\\<you>\\\\AppData\\\\Local\\\\Hostline\\\\source\\\\agent\\\\hostline-agent.mjs"],
       "env": {
-        "HOSTLINE_CLIENT_ID": "claude-desktop"
+        "HOSTLINE_ENDPOINT": "http://${BRAND.loopbackHost}:${BRAND.defaultPort}/mcp"
       }
     }
   }
@@ -176,17 +164,17 @@ Get-Content .\\checksums.txt`,
         },
       },
       {
-        heading: 'Recommended per-client permissions',
+        heading: 'Recommended permissions per app',
         paragraphs: [
-          'Issue one token per client instead of sharing a single credential. Read-heavy workflows such as code review can omit terminal execution entirely.',
+          'Create one key per app rather than reusing keys across apps. Read-only helpers do not need terminal permissions.',
         ],
         table: {
-          headers: ['Client', 'Transport', 'Suggested scope'],
+          headers: ['Assistant', 'Connection', 'Recommended access'],
           rows: [
-            ['Claude Desktop', 'stdio bridge', 'Filesystem (read/write on workspace) + Search + Terminal (confirm)'],
-            ['ChatGPT', 'Streamable HTTP / named tunnel', 'Filesystem (read-only) + System discovery'],
-            ['Codex CLI', 'stdio bridge', 'Filesystem + Terminal (allowlist cwd) + Process list'],
-            ['Antigravity CLI', 'Streamable HTTP', 'Filesystem (read/write on workspace) + Search + System'],
+            ['Claude Desktop', 'stdio bridge', 'Project folders (read & edit) + ask before commands'],
+            ['ChatGPT', 'Streamable HTTP', 'Read-only project folders + tool discovery'],
+            ['Codex CLI', 'stdio bridge', 'Project folders + test/build commands'],
+            ['Antigravity CLI', 'Streamable HTTP', 'Project folders + search + tool discovery'],
           ],
         },
       },
@@ -194,16 +182,16 @@ Get-Content .\\checksums.txt`,
   },
   {
     slug: 'configuration',
-    title: 'Configuration',
+    title: 'Settings & Files',
     summary:
-      'Reference configuration schema stored under %LOCALAPPDATA%\\Hostline\\config\\agent.json.',
+      'Where Hostline stores settings safely inside %LOCALAPPDATA%\\Hostline\\config\\agent.json.',
     updatedAt: 'December 2026',
-    readingTime: '4 min read',
+    readingTime: '3 min read',
     sections: [
       {
-        heading: 'Default agent configuration',
+        heading: 'Default settings file',
         paragraphs: [
-          'Secrets are never stored in plaintext inside agent.json. Only non-sensitive operational defaults, directory root references, and policy thresholds reside in the JSON config file.',
+          'Passwords and tokens are never saved in plain text inside agent.json. Only safe preferences like your port number, approved folder paths, and confirmation prompts live here.',
         ],
         code: {
           label: '%LOCALAPPDATA%\\Hostline\\config\\agent.json',
@@ -211,16 +199,13 @@ Get-Content .\\checksums.txt`,
           content: `{
   "bindHost": "${BRAND.loopbackHost}",
   "port": ${BRAND.defaultPort},
-  "tlsMode": "loopback-http",
   "requireOriginMatch": true,
   "requireCsrfHeader": true,
   "remoteTunnel": {
-    "enabled": false,
-    "provider": "none"
+    "enabled": false
   },
   "execution": {
     "defaultTimeoutMs": 30000,
-    "maxRequestBodyBytes": 2097152,
     "confirmOnDelete": true,
     "confirmOnProcessTerminate": true
   },
@@ -228,103 +213,82 @@ Get-Content .\\checksums.txt`,
 }`,
         },
       },
-      {
-        heading: 'Environment overrides',
-        paragraphs: [
-          'For scripted developer setups, HOSTLINE_PORT and HOSTLINE_LOG_LEVEL override the file defaults at startup. Host binding overrides reject non-loopback addresses unless explicit TLS configuration is present.',
-        ],
-      },
     ],
   },
   {
     slug: 'troubleshooting',
     title: 'Troubleshooting',
     summary:
-      'Resolve port conflicts, browser reconnection failures, denied file paths, and token mismatches.',
+      'Quick answers if port 48721 is busy, a folder gets blocked, or the console appears offline.',
     updatedAt: 'December 2026',
     readingTime: '3 min read',
     sections: [
       {
         heading: 'Port 48721 is already in use',
         paragraphs: [
-          'The bootstrapper warns instead of killing an existing listener. Inspect which PID owns the port before choosing an alternate loopback port.',
+          'The setup script never force-closes your existing apps. You can check which program uses port 48721 in PowerShell or choose another port in settings.',
         ],
         code: {
-          label: 'PowerShell — Inspect owning PID',
+          label: 'PowerShell — Check port 48721',
           language: 'powershell',
           content: `Get-NetTCPConnection -LocalPort ${BRAND.defaultPort} -State Listen |
-  Select-Object LocalAddress, LocalPort, OwningProcess |
-  Format-Table -AutoSize`,
+  Select-Object LocalAddress, LocalPort, OwningProcess`,
         },
       },
       {
-        heading: 'PATH_OUTSIDE_ALLOWLIST errors',
+        heading: 'Folder access denied',
         paragraphs: [
-          'Verify that the requested path resides inside an approved directory root under Security & Permissions. Symlinks pointing outside an allowed root are intentionally rejected.',
+          'Make sure the folder is added under Security & Folders in your dashboard. Shortcuts or symlinks pointing outside your allowed folders are blocked for safety.',
         ],
       },
       {
-        heading: 'Dashboard shows Offline or Reconnecting',
+        heading: 'Dashboard shows Offline',
         paragraphs: [
-          'Browser tabs retain cached read views when the agent stops or restarts. Confirm the local service process is running, then use Reconnect or reload the page. Note that /html-dev is a standalone simulation with its own manual connection toggle.',
+          'Double-click your Hostline Desktop shortcut to start the local agent, then refresh the Live Console tab. Remember that /html-dev is an offline sample mode that never contacts your PC.',
         ],
       },
     ],
   },
   {
     slug: 'api',
-    title: 'Local API Contracts',
+    title: 'API Reference',
     summary:
-      'Authenticated localhost HTTP endpoints, SSE event stream, structured response envelopes, and error codes.',
+      'Local HTTP endpoints, live event updates, and standard JSON responses on 127.0.0.1:48721.',
     updatedAt: 'December 2026',
-    readingTime: '5 min read',
+    readingTime: '4 min read',
     sections: [
       {
-        heading: 'Response envelope',
+        heading: 'Response format',
         paragraphs: [
-          'Every endpoint returns a deterministic envelope containing a correlation requestId and ISO 8601 timestamp. Errors always map to explicit codes from packages/protocol/envelope.ts.',
+          'Every API call returns a clean JSON response with a request ID, timestamp, and either data or a clear error code.',
         ],
         code: {
-          label: 'TypeScript — Envelope contract',
+          label: 'TypeScript — API response shape',
           language: 'typescript',
           content: `export interface ApiResponse<T> {
   ok: true;
   requestId: string;
   timestamp: string;
   data: T;
-}
-
-export interface ApiErrorResponse {
-  ok: false;
-  requestId: string;
-  timestamp: string;
-  error: {
-    code: 'AUTH_REQUIRED' | 'PATH_OUTSIDE_ALLOWLIST' | 'COMMAND_POLICY_BLOCKED' | 'AGENT_OFFLINE';
-    message: string;
-    requestId: string;
-    retryable: boolean;
-  };
 }`,
         },
       },
       {
-        heading: 'Core endpoint map',
+        heading: 'Available endpoints',
         paragraphs: [
-          'All non-GET endpoints require both Authorization: Bearer <token> and X-Hostline-CSRF headers matching the active dashboard session.',
+          'State-changing POST/DELETE requests require both your operator Bearer token and matching X-Hostline-CSRF header.',
         ],
         table: {
-          headers: ['Method', 'Path', 'Description'],
+          headers: ['Method', 'Endpoint', 'Purpose'],
           rows: [
-            ['GET', '/api/v1/health', 'Liveness check, agent version, and uptime.'],
-            ['GET', '/api/v1/system', 'OS specs, CPU, RAM, and detected runtimes.'],
-            ['GET', '/api/v1/storage/volumes', 'Enumerated volume metadata and health.'],
-            ['GET', '/api/v1/fs/list', 'Paginated listing strictly inside allowlisted roots.'],
-            ['GET', '/api/v1/terminals', 'Active independent terminal sessions.'],
-            ['GET', '/api/v1/processes', 'Snapshot of running Windows processes and PIDs.'],
-            ['GET', '/api/v1/mcp/clients', 'Registered AI clients, scopes, and queue state.'],
-            ['GET', '/api/v1/mcp/activity', 'Auditable tool-call history records.'],
-            ['GET', '/api/v1/security/policy', 'Active loopback, CSRF, and policy settings.'],
-            ['GET', '/api/v1/events', 'Server-Sent Events stream for live updates.'],
+            ['GET', '/api/v1/health', 'Check agent status and version.'],
+            ['GET', '/api/v1/system', 'Read Windows info and detected developer tools.'],
+            ['GET', '/api/v1/storage/volumes', 'List drives and available disk space.'],
+            ['GET', '/api/v1/fs/list', 'Browse files inside approved folders.'],
+            ['GET', '/api/v1/mcp/clients', 'View connected AI apps and access scopes.'],
+            ['GET', '/api/v1/mcp/activity', 'Read activity history.'],
+            ['GET', '/api/v1/security/policy', 'Inspect active safety rules.'],
+            ['GET', '/api/v1/events', 'Live event updates for the dashboard.'],
           ],
         },
       },

@@ -37,6 +37,7 @@ function PreviewDashboardInner({ sectionSlug }: { sectionSlug?: string }) {
         onDecideApproval={preview.decideApproval}
         onSimulateApproval={preview.simulateApprovalRequest}
         onTestClient={preview.testClientConnection}
+        onCreateClient={preview.createClient}
         onRotateClientToken={preview.rotateClientToken}
         onUpdateClientStatus={preview.updateClientStatus}
         onOpenLocation={() =>
@@ -45,14 +46,21 @@ function PreviewDashboardInner({ sectionSlug }: { sectionSlug?: string }) {
             'Preview sandbox cannot open folders on your computer. Connect your live local agent at /live.'
           )
         }
+        onBrowseDirectory={preview.browseDirectory}
+        onSimulateConcurrencyBurst={preview.simulateConcurrencyBurst}
+        onSimulateWriteCheck={preview.simulateWriteCheck}
         onCancelToolCall={preview.cancelToolCall}
         onScanAndSync={(opts) => preview.startInventoryScan(opts)}
         onCancelScan={preview.cancelInventoryScan}
         onAddRoot={preview.addRoot}
         onRemoveRoot={preview.removeRoot}
         onToggleRootAccess={preview.toggleRootAccess}
+        onToggleRootDelete={preview.toggleRootDelete}
         onTerminateProcess={preview.terminateProcess}
         onUpdatePolicy={preview.updatePolicy}
+        onUpdateNetwork={preview.updateNetwork}
+        onStartTunnel={preview.startTunnel}
+        onStopTunnel={preview.stopTunnel}
         onSaveConfigJson={preview.saveConfigJson}
       />
     </DashboardLayout>

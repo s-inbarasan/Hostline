@@ -8,8 +8,17 @@ import { DocsPage } from './pages/DocsPage';
 import { DashboardPage } from './pages/dashboard/DashboardPage';
 import { LiveAgentPage } from './pages/LiveAgentPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { PrecisionCursor } from './components/PrecisionCursor';
+import { LegalPage } from './pages/LegalPage';
+import { WebAiSetupPage } from './pages/WebAiSetupPage';
+import { useViewportProfile } from './utils/useViewportProfile';
 
 import { BRAND } from './config/brand';
+
+function ViewportSync() {
+  useViewportProfile();
+  return null;
+}
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -45,23 +54,17 @@ function RouteMeta() {
 function NotFoundPage() {
   return (
     <PublicLayout>
-      <div className="mx-auto max-w-xl px-6 py-24 text-center">
+      <div className="hl-shell py-24 text-center">
         <p className="font-mono text-xs text-ink-subtle">404</p>
         <h1 className="mt-2 font-display text-2xl font-semibold text-ink">Page not found</h1>
         <p className="mt-2 text-sm text-ink-muted">
           The requested route does not exist on this site.
         </p>
-        <div className="mt-6 flex justify-center gap-3">
-          <Link
-            to="/"
-            className="rounded-md bg-ink px-4 py-2 text-xs font-medium text-canvas hover:opacity-90"
-          >
+        <div className="mt-6 flex flex-wrap justify-center gap-3">
+          <Link to="/" className="hl-btn-primary">
             Back to home
           </Link>
-          <Link
-            to="/html-dev"
-            className="rounded-md border border-line bg-canvas px-4 py-2 text-xs font-medium text-ink hover:bg-surface"
-          >
+          <Link to="/html-dev" className="hl-btn-secondary">
             Open sample preview
           </Link>
         </div>
@@ -74,6 +77,8 @@ export default function App() {
   return (
     <ErrorBoundary>
       <ThemeProvider>
+        <ViewportSync />
+        <PrecisionCursor />
         <BrowserRouter>
           <ScrollToTop />
           <RouteMeta />
@@ -107,6 +112,30 @@ export default function App() {
               element={
                 <PublicLayout>
                   <DocsPage />
+                </PublicLayout>
+              }
+            />
+            <Route
+              path="/privacy"
+              element={
+                <PublicLayout>
+                  <LegalPage mode="privacy" />
+                </PublicLayout>
+              }
+            />
+            <Route
+              path="/terms"
+              element={
+                <PublicLayout>
+                  <LegalPage mode="terms" />
+                </PublicLayout>
+              }
+            />
+            <Route
+              path="/web-ai"
+              element={
+                <PublicLayout>
+                  <WebAiSetupPage />
                 </PublicLayout>
               }
             />

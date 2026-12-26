@@ -22,19 +22,20 @@ export function CodeBlock({ code, language, label, className = '' }: CodeBlockPr
   };
 
   return (
-    <div className={`overflow-hidden rounded-lg border border-line bg-surface ${className}`}>
+    <div className={`hl-card overflow-hidden rounded-xl border border-line bg-surface ${className}`}>
       {(label || language) && (
         <div className="flex items-center justify-between border-b border-line px-4 py-2 text-xs text-ink-muted">
-          <span className="font-mono">{label ?? language}</span>
+          <span className="font-mono text-[11px]">{label ?? language}</span>
           <button
             type="button"
+            data-cursor="copy"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1.5 font-medium text-ink-muted transition-colors hover:text-ink whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-ink-muted transition-colors hover:bg-canvas hover:text-ink whitespace-nowrap shrink-0"
           >
             {copied ? (
               <>
                 <Check className="h-3.5 w-3.5 text-status-ok" strokeWidth={2} />
-                <span>Copied</span>
+                <span className="text-status-ok">Copied</span>
               </>
             ) : (
               <>

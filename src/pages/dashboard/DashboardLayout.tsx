@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
+import { BackButton } from '../../components/BackButton';
 import { BrandLogo } from '../../components/BrandLogo';
 import { ScanSyncBanner, ScanSyncHeaderControl } from '../../components/ScanSyncBar';
+import { ServiceIcon } from '../../components/ServiceIcon';
 import { ThemeToggle } from '../../components/ThemeToggle';
 import { usePreview } from '../../services/PreviewContext';
 import { BRAND } from '../../config/brand';
+import { useViewportProfile } from '../../utils/useViewportProfile';
 import { UNIFIED_NAV_ITEMS, type UnifiedSectionId } from './UnifiedDashboardViews';
 
 export function DashboardLayout({
@@ -17,6 +20,7 @@ export function DashboardLayout({
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const navigate = useNavigate();
+  const viewport = useViewportProfile();
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -133,23 +137,43 @@ export function DashboardLayout({
         <div className="border-t border-line px-4 py-3 text-[11px] text-ink-subtle">
           <div className="flex items-center justify-between">
             <span>Preview sandbox</span>
-            <Link to="/" className="font-medium text-ink-muted hover:text-ink">
+            <Link to="/" className="hl-link-glide font-medium text-ink-muted hover:text-ink">
               Exit to site
             </Link>
           </div>
           <p className="mt-1 font-mono text-[10px]">
             {BRAND.loopbackHost}:{BRAND.defaultPort} (sample data)
           </p>
-          <Link to="/live" className="mt-2 inline-block font-medium text-ink hover:underline">
+          <Link to="/live" className="hl-link-glide mt-2 inline-flex font-medium text-ink">
             Connect live local agent →
           </Link>
+          <div className="mt-3 flex items-center gap-3 border-t border-line pt-2.5">
+            <a
+              href={BRAND.repositoryUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="hl-link-glide inline-flex items-center gap-1.5 text-[11px] hover:text-ink"
+            >
+              <ServiceIcon name="github" size={13} />
+              <span>GitHub</span>
+            </a>
+            <a
+              href={BRAND.supportUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="hl-link-glide inline-flex items-center gap-1.5 text-[11px] hover:text-ink"
+            >
+              <ServiceIcon name="buymeacoffee" size={13} />
+              <span>Coffee</span>
+            </a>
+          </div>
         </div>
       </aside>
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-line bg-canvas px-3 sm:gap-4 sm:px-4 lg:px-6">
-          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-1.5 border-b border-line bg-canvas px-2.5 sm:gap-4 sm:px-5 lg:px-8">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
@@ -158,16 +182,17 @@ export function DashboardLayout({
             >
               <Menu className="h-4 w-4" />
             </button>
+            <BackButton fallbackTo="/" label={viewport.isMobile ? '' : 'Back'} />
             <div className="flex min-w-0 items-center gap-2 text-xs text-ink-subtle">
               <span className="hidden whitespace-nowrap sm:inline">Preview</span>
               <span className="hidden sm:inline">/</span>
-              <span className="truncate font-display text-sm font-semibold text-ink">
+              <span className="truncate font-display text-[13px] font-semibold text-ink sm:text-sm">
                 {currentItem.label}
               </span>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <ScanSyncHeaderControl
               inventory={inventory}
               disabled={connectionState !== 'online' || !agentRunning}
@@ -176,7 +201,7 @@ export function DashboardLayout({
             />
 
             <span className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${statusTone}`}>
-              <span className={`h-2 w-2 rounded-full ${statusDot}`} />
+              <span className={`h-2 w-2 rounded-[2px] ${statusDot}`} />
               <span className="hidden md:inline">{statusLabel}</span>
             </span>
 
@@ -184,7 +209,7 @@ export function DashboardLayout({
               aria-label="Simulate connection state"
               value={connectionState}
               onChange={(e) => setConnectionState(e.target.value as typeof connectionState)}
-              className="max-w-[104px] rounded-md border border-line bg-surface px-2 py-1 text-xs text-ink focus:border-accent focus:outline-none sm:max-w-none sm:px-2.5"
+              className="max-w-[84px] rounded-md border border-line bg-surface px-1.5 py-1.5 text-xs text-ink focus:border-accent focus:outline-none sm:max-w-none sm:px-2.5"
             >
               <option value="online">Sim: Online</option>
               <option value="reconnecting">Sim: Reconnecting</option>
@@ -215,7 +240,7 @@ export function DashboardLayout({
         {connectionState !== 'online' && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-canvas px-4 py-3 text-xs lg:px-6">
             <div className="flex items-center gap-2.5">
-              <span className={`h-2 w-2 shrink-0 rounded-full ${statusDot}`} />
+              <span className={`h-2 w-2 shrink-0 rounded-[2px] ${statusDot}`} />
               <span className="font-medium text-ink">
                 {connectionState === 'reconnecting'
                   ? 'Reconnecting to simulated local agent on 127.0.0.1:48721...'
@@ -231,7 +256,7 @@ export function DashboardLayout({
                 <button
                   type="button"
                   onClick={startSimulatedAgent}
-                  className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-canvas hover:bg-accent-hover whitespace-nowrap shrink-0"
+                  className="hl-btn-primary hl-btn-sm"
                 >
                   Start simulated agent
                 </button>
@@ -239,7 +264,7 @@ export function DashboardLayout({
                 <button
                   type="button"
                   onClick={reconnect}
-                  className="rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap shrink-0"
+                  className="hl-btn-secondary hl-btn-sm"
                 >
                   Reconnect now
                 </button>
@@ -253,7 +278,7 @@ export function DashboardLayout({
             {notices.map((n) => (
               <div
                 key={n.id}
-                className="flex items-start justify-between gap-3 rounded-md border border-line-strong bg-canvas px-3.5 py-2.5 text-xs shadow-lg"
+                className="hl-card flex items-start justify-between gap-3 rounded-md border border-line-strong bg-canvas px-3.5 py-2.5 text-xs shadow-lg"
               >
                 <span className="leading-relaxed text-ink">{n.text}</span>
                 <button
@@ -269,7 +294,7 @@ export function DashboardLayout({
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-[1400px] min-w-0 flex-1 p-3 sm:p-4 lg:p-6">{children}</main>
+        <main className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 p-3 sm:p-5 lg:p-8">{children}</main>
       </div>
     </div>
   );

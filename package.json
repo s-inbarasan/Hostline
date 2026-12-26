@@ -11,21 +11,25 @@
     "typecheck": "tsc --noEmit",
     "agent": "node agent/hostline-agent.mjs",
     "test:mcp": "node tests/mcp-integration.test.mjs",
+    "test:advanced": "node tests/hostline-advanced-controls.test.mjs",
     "test:installer": "node tests/installer-path-selection.test.mjs",
     "test:inventory": "node tests/inventory-engine.test.mjs",
-    "test": "node tests/mcp-integration.test.mjs && node tests/installer-path-selection.test.mjs && node tests/inventory-engine.test.mjs"
+    "test": "node tests/mcp-integration.test.mjs && node tests/hostline-advanced-controls.test.mjs && node tests/installer-path-selection.test.mjs && node tests/inventory-engine.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/three": "^0.188.0",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "gsap": "^3.15.1",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "react-router-dom": "^7.18.8",
     "recharts": "^3.11.3",
+    "three": "^0.188.0",
     "vite": "^8.3.0"
   },
   "devDependencies": {

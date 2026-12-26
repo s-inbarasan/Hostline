@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -8,24 +8,31 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  Download,
+  ExternalLink,
   FolderOpen,
+  Globe,
   HardDrive,
   Lock,
   Plus,
   RefreshCw,
   Search,
   Settings,
-  Shield,
   Terminal,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
+import { useGsapMotion } from '../../utils/gsapMotion';
 import type {
   AllowlistedRoot,
   ApprovalRequest,
   AuditEntry,
   ClientConnection,
+  ClientVendor,
+  DirectoryListingResponse,
   DiscoveredToolRecord,
+  FileEntry,
   InstallationIdentity,
   InventoryScanState,
   McpConnectionTestResult,
@@ -36,9 +43,11 @@ import type {
   OpenLocationRequest,
   ProcessEntry,
   SecurityPolicy,
+  SecurityPolicyPatch,
   StorageVolume,
   SystemSnapshot,
   ToolCallRecord,
+  TunnelConfigPatch,
 } from '../../../packages/protocol';
 import { BRAND } from '../../config/brand';
 import { PREVIEW_FILES } from '../../data/previewData';
@@ -64,7 +73,7 @@ export const UNIFIED_NAV_ITEMS: {
   { id: 'tools', label: 'Tools and Apps', subtitle: 'Detected tools & capabilities', icon: Wrench },
   { id: 'connections', label: 'Connections', subtitle: 'AI app setups & approvals', icon: CheckCircle2 },
   { id: 'activity', label: 'Activity', subtitle: 'Recent requests & sync history', icon: Terminal },
-  { id: 'security', label: 'Security', subtitle: 'Loopback, vault & allowed apps', icon: Shield },
+  { id: 'security', label: 'Security', subtitle: 'Loopback, vault & allowed apps', icon: Lock },
   { id: 'settings', label: 'Settings', subtitle: 'Install root, updates & logs', icon: Settings },
 ];
 
@@ -122,6 +131,72 @@ function formatTimeAgo(iso: string | null | undefined): string {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
+function downloadJsonFile(filename: string, payload: unknown) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: 'application/json;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function validateWindowsRootPath(raw: string): { ok: boolean; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true };
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
+    return { ok: false, error: 'UNC / network shares are blocked by Hostline path policy.' };
+  }
+  if (trimmed.includes('..')) {
+    return { ok: false, error: 'Parent path traversal (..) is rejected. Enter a clean canonical folder path.' };
+  }
+  if (/^[a-zA-Z]:/.test(trimmed) ? trimmed.slice(2).includes(':') : trimmed.includes(':')) {
+    return { ok: false, error: 'NTFS Alternate Data Streams (:) are not permitted in allowlisted paths.' };
+  }
+  return { ok: true };
+}
+
+function buildSanitizedDiagnostics(p: UnifiedDashboardDataProps) {
+  return {
+    exportedAt: new Date().toISOString(),
+    mode: p.mode,
+    version: BRAND.version,
+    system: p.system,
+    installation: p.installation,
+    policySummary: p.policy
+      ? {
+          bindAddress: p.policy.bindAddress,
+          port: p.policy.port,
+          remoteTunnelEnabled: p.policy.remoteTunnelEnabled,
+          dpapiVaultSealed: p.policy.dpapiVaultSealed,
+          plaintextCredentialsExported: p.policy.plaintextCredentialsExported,
+          allowedExecutableCount: p.policy.allowedExecutables?.length ?? 0,
+        }
+      : null,
+    inventorySummary: p.inventory
+      ? {
+          status: p.inventory.status,
+          lastSyncedAt: p.inventory.lastSyncedAt,
+          locationsScanned: p.inventory.locationsScanned,
+          toolsDetected: p.inventory.tools.filter((t) => t.available).length,
+          toolsTotal: p.inventory.tools.length,
+        }
+      : null,
+    clients: p.clients.map((c) => ({
+      clientId: c.clientId,
+      displayName: c.displayName,
+      status: c.status,
+      externalClientVerified: c.externalClientVerified,
+    })),
+    recentAudit: p.audit.slice(0, 25),
+    logs: p.logs.slice(0, 50),
+  };
+}
+
 export interface UnifiedDashboardDataProps {
   mode: 'preview' | 'live';
   activeSection: UnifiedSectionId;
@@ -147,56 +222,83 @@ export interface UnifiedDashboardDataProps {
   configJson?: string;
   onDecideApproval: (approvalId: string, decision: 'approve' | 'deny', note?: string) => void | Promise<void>;
   onSimulateApproval?: () => void;
+  onSimulateConcurrencyBurst?: () => void;
+  onSimulateWriteCheck?: (rootId: string) => void;
   onTestClient: (clientId: string) => unknown;
+  onCreateClient?: (input: {
+    displayName: string;
+    vendor: ClientVendor;
+    iconSlug: string;
+    allowedToolCategories: McpToolDefinition['category'][];
+  }) => Promise<{ client: ClientConnection; issuedToken: string } | null>;
   onRotateClientToken?: (clientId: string) => void | Promise<string | null>;
   onUpdateClientStatus?: (clientId: string, status: ClientConnection['status']) => void | Promise<void>;
   onOpenLocation?: (targetId: OpenLocationRequest['targetId']) => void | Promise<unknown>;
   onReadResource?: (uri: string) => Promise<{ mimeType: string; text: string } | null>;
+  onBrowseDirectory?: (path: string, cursor?: string) => Promise<DirectoryListingResponse | null>;
   onCancelToolCall?: (requestId: string) => void | Promise<void>;
   onScanAndSync: (opts?: { elevatedScan?: boolean }) => void | Promise<void>;
   onCancelScan: () => void | Promise<void>;
-  onAddRoot?: (path: string, label: string, access: 'read-only' | 'read-write') => void;
-  onRemoveRoot?: (id: string) => void;
-  onToggleRootAccess?: (id: string) => void;
-  onTerminateProcess?: (pid: number) => void;
-  onUpdatePolicy?: (patch: Partial<SecurityPolicy>) => void;
-  onSaveConfigJson?: (next: string) => { ok: boolean; error?: string };
+  onAddRoot?: (path: string, label: string, access: 'read-only' | 'read-write', allowDelete?: boolean) => void | Promise<void>;
+  onRemoveRoot?: (id: string) => void | Promise<void>;
+  onToggleRootAccess?: (id: string) => void | Promise<void>;
+  onToggleRootDelete?: (id: string) => void | Promise<void>;
+  onTerminateProcess?: (pid: number) => void | Promise<void>;
+  onUpdatePolicy?: (patch: SecurityPolicyPatch) => void | Promise<boolean> | Promise<void>;
+  onUpdateNetwork?: (patch: TunnelConfigPatch) => void | Promise<void>;
+  onStartTunnel?: (opts?: { provider?: NetworkStatus['tunnelProvider']; customTunnelUrl?: string | null }) => void | Promise<void>;
+  onStopTunnel?: () => void | Promise<void>;
+  onSaveConfigJson?: (next: string) => { ok: boolean; error?: string } | Promise<{ ok: boolean; error?: string }>;
 }
 
 export function UnifiedDashboardViews(props: UnifiedDashboardDataProps) {
-  switch (props.activeSection) {
-    case 'home':
-      return <HomeView {...props} />;
-    case 'computer':
-      return <ComputerView {...props} />;
-    case 'tools':
-      return <ToolsAndAppsView {...props} />;
-    case 'connections':
-      return (
-        <McpConnectionsView
-          mode={props.mode}
-          mcpEndpoint={props.identity?.mcpEndpoint ?? `${props.baseUrl.replace(/\/+$/, '')}/mcp`}
-          identity={props.identity}
-          clients={props.clients}
-          resources={props.resources}
-          approvals={props.approvals}
-          connectionTests={props.connectionTests}
-          onDecideApproval={props.onDecideApproval}
-          onTestClient={props.onTestClient}
-          onRotateClientToken={props.onRotateClientToken}
-          onUpdateClientStatus={props.onUpdateClientStatus}
-          onOpenLocation={props.onOpenLocation}
-          onReadResource={props.onReadResource}
-          onSimulateApproval={props.onSimulateApproval}
-        />
-      );
-    case 'activity':
-      return <ActivityView {...props} />;
-    case 'security':
-      return <SecurityView {...props} />;
-    case 'settings':
-      return <SettingsView {...props} />;
-  }
+  const sectionRootRef = useRef<HTMLDivElement | null>(null);
+  useGsapMotion(sectionRootRef, [props.activeSection]);
+
+  const content = (() => {
+    switch (props.activeSection) {
+      case 'home':
+        return <HomeView {...props} />;
+      case 'computer':
+        return <ComputerView {...props} />;
+      case 'tools':
+        return <ToolsAndAppsView {...props} />;
+      case 'connections':
+        return (
+          <McpConnectionsView
+            mode={props.mode}
+            mcpEndpoint={props.identity?.mcpEndpoint ?? `${props.baseUrl.replace(/\/+$/, '')}/mcp`}
+            identity={props.identity}
+            network={props.network}
+            clients={props.clients}
+            resources={props.resources}
+            approvals={props.approvals}
+            connectionTests={props.connectionTests}
+            onDecideApproval={props.onDecideApproval}
+            onTestClient={props.onTestClient}
+            onCreateClient={props.onCreateClient}
+            onRotateClientToken={props.onRotateClientToken}
+            onUpdateClientStatus={props.onUpdateClientStatus}
+            onOpenLocation={props.onOpenLocation}
+            onReadResource={props.onReadResource}
+            onNavigateSecurity={() => props.onNavigate('security')}
+            onSimulateApproval={props.onSimulateApproval}
+          />
+        );
+      case 'activity':
+        return <ActivityView {...props} />;
+      case 'security':
+        return <SecurityView {...props} />;
+      case 'settings':
+        return <SettingsView {...props} />;
+    }
+  })();
+
+  return (
+    <div ref={sectionRootRef} key={props.activeSection}>
+      {content}
+    </div>
+  );
 }
 
 /* ============================================================================
@@ -204,6 +306,7 @@ export function UnifiedDashboardViews(props: UnifiedDashboardDataProps) {
  * ==========================================================================*/
 function HomeView(p: UnifiedDashboardDataProps) {
   const [copiedPath, setCopiedPath] = useState(false);
+  const [showChecklist, setShowChecklist] = useState(true);
 
   const pendingApprovals = p.approvals.filter((a) => a.status === 'pending');
   const connectedClients = p.clients.filter((c) => c.status === 'connected').length;
@@ -212,6 +315,51 @@ function HomeView(p: UnifiedDashboardDataProps) {
   const readyRequired = requiredTools.filter((t) => t.available && t.compatible).length;
   const availableOptional = discoveredTools.filter((t) => !t.recommended && t.available).length;
   const accessibleDrives = (p.inventory?.drivesInspected ?? []).filter((d) => d.accessible).length || p.volumes.length;
+
+  const setupChecklist = [
+    {
+      id: 'agent',
+      title: 'Local Hostline agent & secret vault ready',
+      detail: p.policy?.dpapiVaultSealed
+        ? 'Sealed with Windows DPAPI on 127.0.0.1'
+        : 'Listening locally on 127.0.0.1',
+      done: Boolean(p.system),
+      actionLabel: 'Security rules',
+      onAction: () => p.onNavigate('security'),
+    },
+    {
+      id: 'scan',
+      title: 'Discover Windows developer tools & drives',
+      detail: p.inventory?.lastSyncedAt
+        ? `${discoveredTools.filter((t) => t.available).length} tools cataloged cleanly`
+        : 'Run Scan & Sync to inspect compilers and runtimes',
+      done: Boolean(p.inventory?.lastSyncedAt),
+      actionLabel: p.inventory?.status === 'scanning' ? 'Scanning...' : 'Scan & Sync now',
+      onAction: () => void p.onScanAndSync(),
+    },
+    {
+      id: 'roots',
+      title: 'Choose which folders AI apps may access',
+      detail: p.roots
+        ? `${p.roots.length} folder(s) currently allowlisted`
+        : 'Review explicit allowlisted folders in My Computer',
+      done: (p.roots?.length ?? 0) > 0,
+      actionLabel: 'Manage folders',
+      onAction: () => p.onNavigate('computer'),
+    },
+    {
+      id: 'clients',
+      title: 'Connect & test ChatGPT, Claude, Codex, or Gemini',
+      detail:
+        connectedClients > 0
+          ? `${connectedClients} client active · test & inspect anytime`
+          : 'Download or copy config snippet in Connections',
+      done: connectedClients > 0,
+      actionLabel: 'Setup AI app',
+      onAction: () => p.onNavigate('connections'),
+    },
+  ];
+  const completedSteps = setupChecklist.filter((s) => s.done).length;
 
   const copyInstallPath = async () => {
     if (!p.installation?.installRoot) return;
@@ -227,7 +375,7 @@ function HomeView(p: UnifiedDashboardDataProps) {
   return (
     <div className="space-y-6">
       {/* Workstation & Controller Summary */}
-      <section className="rounded-lg border border-line bg-canvas p-5">
+      <section data-gsap="hero" className="hl-card rounded-lg border border-line bg-canvas p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div>
             <p className="text-xs font-medium text-ink-subtle">
@@ -248,7 +396,7 @@ function HomeView(p: UnifiedDashboardDataProps) {
               type="button"
               onClick={() => void p.onScanAndSync()}
               disabled={p.inventory?.status === 'scanning'}
-              className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-xs font-medium text-canvas hover:bg-accent-hover disabled:opacity-50 whitespace-nowrap"
+              className="hl-btn-primary hl-btn-sm"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${p.inventory?.status === 'scanning' ? 'animate-spin' : ''}`}
@@ -259,16 +407,33 @@ function HomeView(p: UnifiedDashboardDataProps) {
             <button
               type="button"
               onClick={() => p.onNavigate('connections')}
-              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3.5 py-2 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+              className="hl-btn-secondary hl-btn-sm"
             >
               AI App Connections
               <ChevronRight className="h-3.5 w-3.5 text-ink-subtle" />
             </button>
+            <Link to="/web-ai" className="hl-btn-secondary hl-btn-sm">
+              <Globe className="h-3.5 w-3.5 text-ink-subtle" strokeWidth={1.75} />
+              <span>Web AI Setup</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() =>
+                downloadJsonFile(
+                  `hostline-diagnostic-${new Date().toISOString().slice(0, 10)}.json`,
+                  buildSanitizedDiagnostics(p)
+                )
+              }
+              className="hl-btn-secondary hl-btn-sm"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Export report</span>
+            </button>
           </div>
         </div>
 
-        <div className="mt-5 grid gap-3 border-t border-line pt-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-md border border-line bg-surface p-3.5">
+        <div data-gsap="stagger-group" className="mt-5 grid gap-3 border-t border-line pt-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-3.5">
             <p className="text-[11px] text-ink-subtle">Required tools</p>
             <p className="mt-1 font-display text-lg font-semibold text-ink tabular-nums">
               {requiredTools.length > 0 ? `${readyRequired} of ${requiredTools.length} ready` : 'Run Scan & Sync'}
@@ -278,19 +443,19 @@ function HomeView(p: UnifiedDashboardDataProps) {
             </p>
           </div>
 
-          <div className="rounded-md border border-line bg-surface p-3.5">
-            <p className="text-[11px] text-ink-subtle">AI app connections</p>
+          <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-3.5">
+            <p className="text-[11px] text-ink-subtle">AI app connections &amp; queue</p>
             <p className="mt-1 font-display text-lg font-semibold text-ink tabular-nums">
               {connectedClients} active · {p.clients.length} configured
             </p>
-            <p className="mt-0.5 text-[11px] text-ink-muted">
+            <p className="mt-0.5 font-mono text-[11px] text-ink-muted tabular-nums">
               {pendingApprovals.length > 0
-                ? `${pendingApprovals.length} waiting for your approval`
-                : 'No pending approvals'}
+                ? `${pendingApprovals.length} approval waiting`
+                : `${p.system?.activeRequests ?? 0}/${p.system?.maxConcurrentRequests ?? 24} running · ${p.system?.queuedRequests ?? 0} queued`}
             </p>
           </div>
 
-          <div className="rounded-md border border-line bg-surface p-3.5">
+          <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-3.5">
             <p className="text-[11px] text-ink-subtle">File access &amp; drives</p>
             <p className="mt-1 font-display text-lg font-semibold text-ink tabular-nums">
               {p.roots ? `${p.roots.length} folder(s) shared` : `${accessibleDrives} drive(s) visible`}
@@ -302,21 +467,96 @@ function HomeView(p: UnifiedDashboardDataProps) {
             </p>
           </div>
 
-          <div className="rounded-md border border-line bg-surface p-3.5">
-            <p className="text-[11px] text-ink-subtle">Last Scan &amp; Sync</p>
+          <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-3.5">
+            <p className="text-[11px] text-ink-subtle">Web AI &amp; Network</p>
             <p className="mt-1 font-display text-lg font-semibold text-ink tabular-nums">
-              {formatTimeAgo(p.inventory?.lastSyncedAt)}
+              {p.network?.tunnelEnabled ? 'HTTPS Tunnel Active' : 'Loopback Only'}
             </p>
             <p className="mt-0.5 font-mono text-[11px] text-ink-muted">
-              Loopback {p.policy?.bindAddress ?? BRAND.loopbackHost}:{p.policy?.port ?? BRAND.defaultPort}
+              {p.network?.tunnelEnabled && p.network.tunnelEndpoint
+                ? p.network.tunnelEndpoint
+                : `${p.policy?.bindAddress ?? BRAND.loopbackHost}:${p.policy?.port ?? BRAND.defaultPort} · ${formatTimeAgo(p.inventory?.lastSyncedAt)}`}
             </p>
           </div>
         </div>
+
+        {p.network?.tunnelEnabled &&
+          p.system?.sleepTimeoutMinutes != null &&
+          p.system.sleepTimeoutMinutes > 0 &&
+          p.system.sleepTimeoutMinutes <= 30 && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface p-3 text-xs">
+              <span className="text-ink-muted">
+                <strong className="text-ink">Sleep notice:</strong> Windows AC sleep is set to{' '}
+                <span className="font-mono tabular-nums">{p.system.sleepTimeoutMinutes} min</span>. Longer Web AI sessions will pause if your PC sleeps.
+              </span>
+              <span className="font-mono text-[11px] text-ink-subtle">
+                powercfg /change standby-timeout-ac 0
+              </span>
+            </div>
+          )}
+      </section>
+
+      {/* Beginner Guided Quick Setup Checklist */}
+      <section data-gsap="reveal" className="hl-card rounded-lg border border-line bg-canvas p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="font-display text-sm font-semibold text-ink">Quick Setup Guide</h2>
+              <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
+                {completedSteps} of {setupChecklist.length} ready
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              Simple step-by-step setup to verify Hostline, share only safe folders, and connect your first AI app.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowChecklist((prev) => !prev)}
+            className="hl-btn-secondary hl-btn-sm"
+          >
+            {showChecklist ? 'Hide guide' : 'Show guide'}
+          </button>
+        </div>
+
+        {showChecklist && (
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {setupChecklist.map((step, idx) => (
+              <div
+                key={step.id}
+                className="flex flex-col justify-between rounded-md border border-line bg-surface p-3.5 text-xs"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] text-ink-subtle">0{idx + 1}.</span>
+                    <span
+                      className={`font-mono text-[11px] ${
+                        step.done ? 'text-status-ok' : 'text-ink-subtle'
+                      }`}
+                    >
+                      {step.done ? 'Done' : 'Next'}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 font-medium text-ink">{step.title}</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">{step.detail}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={step.onAction}
+                  className="hl-btn-secondary hl-btn-sm mt-3 w-full justify-between"
+                >
+                  <span>{step.actionLabel}</span>
+                  <ChevronRight className="h-3.5 w-3.5 text-ink-subtle" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Pending Approval Callout */}
       {pendingApprovals.length > 0 && (
-        <section className="rounded-lg border border-line-strong bg-canvas p-4 sm:p-5">
+        <section data-gsap="reveal" className="hl-card rounded-lg border border-line-strong bg-canvas p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Lock className="h-4 w-4 text-status-warn" strokeWidth={1.75} />
@@ -327,7 +567,7 @@ function HomeView(p: UnifiedDashboardDataProps) {
             <button
               type="button"
               onClick={() => p.onNavigate('connections')}
-              className="text-xs font-medium text-ink-muted hover:text-ink"
+              className="hl-link-glide text-xs font-medium text-ink-muted hover:text-ink"
             >
               Open full approval queue →
             </button>
@@ -351,14 +591,14 @@ function HomeView(p: UnifiedDashboardDataProps) {
                   <button
                     type="button"
                     onClick={() => void p.onDecideApproval(req.approvalId, 'deny')}
-                    className="rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface"
+                    className="hl-btn-secondary hl-btn-sm"
                   >
                     Deny
                   </button>
                   <button
                     type="button"
                     onClick={() => void p.onDecideApproval(req.approvalId, 'approve')}
-                    className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-canvas hover:bg-accent-hover"
+                    className="hl-btn-primary hl-btn-sm"
                   >
                     Approve once
                   </button>
@@ -370,15 +610,15 @@ function HomeView(p: UnifiedDashboardDataProps) {
       )}
 
       {/* Permanent Controller & Recent Activity Grid */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-lg border border-line bg-canvas p-5">
+      <div data-gsap="stagger-group" className="grid gap-6 lg:grid-cols-2">
+        <section data-gsap="stagger-item" className="hl-card rounded-lg border border-line bg-canvas p-5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold text-ink">Desktop Controller &amp; Location</h2>
             {p.onOpenLocation && (
               <button
                 type="button"
                 onClick={() => void p.onOpenLocation?.('hostline-data')}
-                className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface"
+                className="hl-btn-secondary hl-btn-sm"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
                 Open folder
@@ -397,6 +637,7 @@ function HomeView(p: UnifiedDashboardDataProps) {
                   <span className="truncate">{p.installation.installRoot}</span>
                   <button
                     type="button"
+                    data-cursor="copy"
                     onClick={() => void copyInstallPath()}
                     aria-label="Copy install path"
                     className="shrink-0 text-ink-muted hover:text-ink"
@@ -427,13 +668,13 @@ function HomeView(p: UnifiedDashboardDataProps) {
           )}
         </section>
 
-        <section className="rounded-lg border border-line bg-canvas p-5">
+        <section data-gsap="stagger-item" className="hl-card rounded-lg border border-line bg-canvas p-5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold text-ink">Recent AI App Requests</h2>
             <button
               type="button"
               onClick={() => p.onNavigate('activity')}
-              className="text-xs font-medium text-ink-muted hover:text-ink"
+              className="hl-link-glide text-xs font-medium text-ink-muted hover:text-ink"
             >
               View all ({p.toolCalls.length}) →
             </button>
@@ -481,8 +722,31 @@ function ComputerView(p: UnifiedDashboardDataProps) {
   const [newPath, setNewPath] = useState('');
   const [newLabel, setNewLabel] = useState('');
   const [newAccess, setNewAccess] = useState<'read-only' | 'read-write'>('read-only');
-  const [selectedFolder, setSelectedFolder] = useState<string>(Object.keys(PREVIEW_FILES)[0] ?? 'D:\\Projects');
+  const [newAllowDelete, setNewAllowDelete] = useState(false);
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [browsedEntries, setBrowsedEntries] = useState<FileEntry[]>([]);
+  const [browseCursor, setBrowseCursor] = useState<string | null>(null);
+  const [browseLoading, setBrowseLoading] = useState(false);
   const [procFilter, setProcFilter] = useState('');
+
+  const handleBrowseFolder = async (folderPath: string, cursor?: string) => {
+    setSelectedFolder(folderPath);
+    if (p.onBrowseDirectory) {
+      setBrowseLoading(true);
+      try {
+        const res = await p.onBrowseDirectory(folderPath, cursor);
+        if (res) {
+          setBrowsedEntries((prev) => (cursor ? [...prev, ...res.entries] : res.entries));
+          setBrowseCursor(res.nextCursor);
+          return;
+        }
+      } finally {
+        setBrowseLoading(false);
+      }
+    }
+    setBrowsedEntries(PREVIEW_FILES[folderPath] ?? []);
+    setBrowseCursor(null);
+  };
 
   const memPct =
     p.system && p.system.memoryTotalBytes > 0
@@ -514,34 +778,34 @@ function ComputerView(p: UnifiedDashboardDataProps) {
       String(proc.pid).includes(procFilter.trim())
   );
 
-  const previewEntries = PREVIEW_FILES[selectedFolder] ?? [];
+  const pathNeedsAdminWarning = /^(c:\\program files|c:\\programdata|c:\\windows)/i.test(newPath.trim());
 
   return (
     <div className="space-y-6">
       {/* OS & Hardware */}
-      <section className="rounded-lg border border-line bg-canvas p-5">
+      <section data-gsap="hero" className="hl-card rounded-lg border border-line bg-canvas p-5">
         <h1 className="font-display text-lg font-semibold text-ink">My Computer</h1>
         <p className="mt-1 text-xs text-ink-muted">
           Operating system hardware, local drives, and folders accessible to AI apps.
         </p>
 
         {p.system ? (
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-md border border-line bg-surface p-3.5 text-xs">
+          <div data-gsap="stagger-group" className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-3.5 text-xs">
               <p className="text-ink-subtle">Operating system</p>
               <p className="mt-1 font-medium text-ink">{p.system.osName}</p>
               <p className="mt-0.5 font-mono text-[11px] text-ink-muted">
                 Build {p.system.osBuild} ({p.system.architecture})
               </p>
             </div>
-            <div className="rounded-md border border-line bg-surface p-3.5 text-xs">
+            <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-3.5 text-xs">
               <p className="text-ink-subtle">Processor</p>
               <p className="mt-1 truncate font-medium text-ink">{p.system.cpuModel}</p>
               <p className="mt-0.5 font-mono text-[11px] text-ink-muted tabular-nums">
                 {p.system.cpuCoresLogical} threads · {p.system.cpuUsagePercent}% load
               </p>
             </div>
-            <div className="rounded-md border border-line bg-surface p-3.5 text-xs">
+            <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-3.5 text-xs">
               <p className="text-ink-subtle">Memory</p>
               <p className="mt-1 font-medium text-ink tabular-nums">
                 {formatBytes(p.system.memoryUsedBytes)} / {formatBytes(p.system.memoryTotalBytes)} ({memPct}%)
@@ -550,7 +814,7 @@ function ComputerView(p: UnifiedDashboardDataProps) {
                 <div className="h-full bg-ink" style={{ width: `${memPct}%` }} />
               </div>
             </div>
-            <div className="rounded-md border border-line bg-surface p-3.5 text-xs">
+            <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-3.5 text-xs">
               <p className="text-ink-subtle">User &amp; privileges</p>
               <p className="mt-1 font-mono text-ink">{p.system.windowsUser}</p>
               <p className="mt-0.5 text-[11px] text-ink-muted">
@@ -564,7 +828,7 @@ function ComputerView(p: UnifiedDashboardDataProps) {
       </section>
 
       {/* Drives & Storage */}
-      <section className="rounded-lg border border-line bg-canvas p-5">
+      <section data-gsap="reveal" className="hl-card rounded-lg border border-line bg-canvas p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <HardDrive className="h-4 w-4 text-ink-muted" strokeWidth={1.75} />
@@ -575,14 +839,14 @@ function ComputerView(p: UnifiedDashboardDataProps) {
           </span>
         </div>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div data-gsap="stagger-group" className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {drivesToRender.length === 0 ? (
             <p className="text-xs text-ink-muted">Run Scan &amp; Sync to refresh local drives.</p>
           ) : (
             drivesToRender.map((vol) => {
               const pct = vol.totalBytes > 0 ? Math.round((vol.usedBytes / vol.totalBytes) * 100) : 0;
               return (
-                <div key={vol.driveLetter} className="rounded-md border border-line bg-surface p-3.5 text-xs">
+                <div key={vol.driveLetter} data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-3.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono font-semibold text-ink">{vol.driveLetter}</span>
                     <span className="font-mono text-[11px] text-ink-subtle">{vol.filesystem}</span>
@@ -605,106 +869,245 @@ function ComputerView(p: UnifiedDashboardDataProps) {
         </div>
       </section>
 
-      {/* File Access (Allowlisted Roots) */}
-      <section className="rounded-lg border border-line bg-canvas p-5">
-        <h2 className="font-display text-sm font-semibold text-ink">File Access (Allowed Folders)</h2>
-        <p className="mt-1 text-xs text-ink-muted">
-          AI apps can only view or edit files inside folders you explicitly allow below. Everything else on your PC stays private.
-        </p>
+      {/* File Access & Write Authorization (works cleanly in BOTH /preview and /live) */}
+      <section data-gsap="reveal" className="hl-card rounded-lg border border-line bg-canvas p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-ink">
+              File Access &amp; Write Authorization
+            </h2>
+            <p className="mt-1 text-xs text-ink-muted">
+              AI apps can only inspect folders explicitly listed below. Set sensitive folders to Read-Only; grant Read &amp; Write only where edits are desired.
+            </p>
+          </div>
+          {p.roots && (
+            <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
+              {p.roots.length} folder(s) active
+            </span>
+          )}
+        </div>
 
-        {p.mode === 'preview' && p.roots ? (
+        {p.roots ? (
           <div className="mt-4 space-y-4">
             <div className="divide-y divide-line rounded-md border border-line bg-surface">
-              {p.roots.map((root) => (
-                <div key={root.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-                  <div className="min-w-0">
-                    <p className="font-mono font-medium text-ink">{root.path}</p>
-                    <p className="text-[11px] text-ink-muted">{root.label}</p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => p.onToggleRootAccess?.(root.id)}
-                      className="rounded border border-line bg-canvas px-2.5 py-1 font-mono text-[11px] text-ink hover:bg-surface-subtle"
-                    >
-                      {root.access}
-                    </button>
-                    {PREVIEW_FILES[root.path] && (
+              {p.roots.length === 0 ? (
+                <p className="px-4 py-4 text-xs text-ink-muted">
+                  No folders are shared yet. Add a project folder below to authorize AI access.
+                </p>
+              ) : (
+                p.roots.map((root) => (
+                  <div key={root.id} className="flex flex-col gap-3 px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="break-all font-mono font-medium text-ink">{root.path}</p>
+                      <p className="text-[11px] text-ink-muted">
+                        {root.label} · {root.access === 'read-write' ? 'Writes authorized (with confirmation)' : 'Read-Only protection active'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => setSelectedFolder(root.path)}
-                        className="rounded border border-line bg-canvas px-2.5 py-1 text-[11px] text-ink hover:bg-surface-subtle"
+                        onClick={() => void p.onToggleRootAccess?.(root.id)}
+                        className={`hl-btn-sm rounded border px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                          root.access === 'read-write'
+                            ? 'border-[#2563eb]/40 bg-[#2563eb]/10 text-[#2563eb] dark:text-[#60a5fa]'
+                            : 'border-line bg-canvas text-ink-muted hover:text-ink'
+                        }`}
+                        title="Toggle between Read-Only and Read-Write"
                       >
-                        Browse
+                        {root.access === 'read-write' ? 'Read & Write' : 'Read-Only'}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => p.onRemoveRoot?.(root.id)}
-                      aria-label={`Remove ${root.path}`}
-                      className="rounded border border-line bg-canvas p-1 text-ink-muted hover:text-status-err"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+
+                      {p.onToggleRootDelete && (
+                        <button
+                          type="button"
+                          disabled={root.access !== 'read-write'}
+                          onClick={() => void p.onToggleRootDelete?.(root.id)}
+                          className="hl-btn-secondary hl-btn-sm font-mono disabled:opacity-45"
+                          title={root.access !== 'read-write' ? 'Enable Read & Write first to configure delete access' : 'Toggle file delete permission'}
+                        >
+                          {root.allowDelete ? 'Delete: Allowed' : 'Delete: Off'}
+                        </button>
+                      )}
+
+                      {p.mode === 'preview' && p.onSimulateWriteCheck && (
+                        <button
+                          type="button"
+                          onClick={() => p.onSimulateWriteCheck?.(root.id)}
+                          className="hl-btn-secondary hl-btn-sm"
+                        >
+                          Test Write Auth
+                        </button>
+                      )}
+
+                      {(p.mode === 'live' || PREVIEW_FILES[root.path]) && (
+                        <button
+                          type="button"
+                          onClick={() => void handleBrowseFolder(root.path)}
+                          className="hl-btn-secondary hl-btn-sm"
+                        >
+                          Browse
+                        </button>
+                      )}
+
+                      {p.onRemoveRoot && (
+                        <button
+                          type="button"
+                          onClick={() => void p.onRemoveRoot?.(root.id)}
+                          aria-label={`Remove ${root.path}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded border border-line bg-canvas text-ink-muted transition-colors hover:border-line-strong hover:text-status-err"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!newPath.trim()) return;
-                p.onAddRoot?.(newPath, newLabel, newAccess);
-                setNewPath('');
-                setNewLabel('');
-              }}
-              className="grid gap-2 sm:grid-cols-12"
-            >
-              <input
-                type="text"
-                value={newPath}
-                onChange={(e) => setNewPath(e.target.value)}
-                placeholder="D:\Projects\my-app"
-                className="rounded-md border border-line bg-surface px-3 py-1.5 font-mono text-xs text-ink sm:col-span-5"
-              />
-              <input
-                type="text"
-                value={newLabel}
-                onChange={(e) => setNewLabel(e.target.value)}
-                placeholder="Folder description"
-                className="rounded-md border border-line bg-surface px-3 py-1.5 text-xs text-ink sm:col-span-3"
-              />
-              <select
-                value={newAccess}
-                onChange={(e) => setNewAccess(e.target.value as 'read-only' | 'read-write')}
-                className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-ink sm:col-span-2"
-              >
-                <option value="read-only">read-only</option>
-                <option value="read-write">read-write</option>
-              </select>
-              <button
-                type="submit"
-                className="inline-flex items-center justify-center gap-1 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-canvas hover:bg-accent-hover sm:col-span-2"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add folder
-              </button>
-            </form>
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="text-ink-subtle">Quick presets:</span>
+                {[
+                  { path: 'C:\\Users\\Public\\Projects', label: 'Shared Projects', access: 'read-only' as const },
+                  { path: 'D:\\Projects\\workspace', label: 'Dev Workspace', access: 'read-write' as const },
+                  { path: 'C:\\Users\\Desktop\\Sandbox', label: 'Desktop Sandbox', access: 'read-only' as const },
+                ].map((preset) => (
+                  <button
+                    key={preset.path}
+                    type="button"
+                    onClick={() => {
+                      setNewPath(preset.path);
+                      setNewLabel(preset.label);
+                      setNewAccess(preset.access);
+                      setNewAllowDelete(false);
+                    }}
+                    className="rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink-muted transition-colors hover:border-line-strong hover:text-ink"
+                  >
+                    + {preset.label}
+                  </button>
+                ))}
+              </div>
 
-            {previewEntries.length > 0 && (
-              <div className="rounded-md border border-line bg-surface p-3">
-                <p className="mb-2 font-mono text-[11px] text-ink-subtle">Sample folder view: {selectedFolder}</p>
-                <div className="divide-y divide-line text-xs">
-                  {previewEntries.map((ent) => (
-                    <div key={ent.path} className="flex items-center justify-between py-1.5">
-                      <span className="font-mono text-ink">{ent.kind === 'directory' ? `[DIR] ${ent.name}` : ent.name}</span>
-                      <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
-                        {ent.kind === 'file' ? formatBytes(ent.sizeBytes) : 'folder'}
-                      </span>
-                    </div>
-                  ))}
+              {(() => {
+                const pathCheck = validateWindowsRootPath(newPath);
+                return (
+                  <>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!newPath.trim() || !pathCheck.ok) return;
+                        void p.onAddRoot?.(newPath.trim(), newLabel.trim(), newAccess, newAllowDelete);
+                        setNewPath('');
+                        setNewLabel('');
+                        setNewAllowDelete(false);
+                      }}
+                      className="grid gap-2 sm:grid-cols-12"
+                    >
+                      <input
+                        type="text"
+                        value={newPath}
+                        onChange={(e) => setNewPath(e.target.value)}
+                        placeholder="D:\Projects\my-app"
+                        aria-invalid={!pathCheck.ok}
+                        className="rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink sm:col-span-5"
+                      />
+                      <input
+                        type="text"
+                        value={newLabel}
+                        onChange={(e) => setNewLabel(e.target.value)}
+                        placeholder="Folder description"
+                        className="rounded-md border border-line bg-surface px-3 py-2 text-xs text-ink sm:col-span-3"
+                      />
+                      <select
+                        value={newAccess}
+                        onChange={(e) => {
+                          const next = e.target.value as 'read-only' | 'read-write';
+                          setNewAccess(next);
+                          if (next === 'read-only') setNewAllowDelete(false);
+                        }}
+                        className="rounded-md border border-line bg-surface px-2.5 py-2 text-xs text-ink sm:col-span-2"
+                      >
+                        <option value="read-only">Read-Only (Safe)</option>
+                        <option value="read-write">Read &amp; Write</option>
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={!newPath.trim() || !pathCheck.ok}
+                        className="hl-btn-primary hl-btn-sm sm:col-span-2"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add folder
+                      </button>
+                    </form>
+                    {newAccess === 'read-write' && (
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-ink-muted">
+                        <input
+                          type="checkbox"
+                          checked={newAllowDelete}
+                          onChange={(e) => setNewAllowDelete(e.target.checked)}
+                        />
+                        <span>Also authorize file deletion inside this folder (still requires Delete Confirmation)</span>
+                      </label>
+                    )}
+                    {pathNeedsAdminWarning && (
+                      <p className="text-[11px] text-status-warn">
+                        Note: Windows system locations (Program Files / ProgramData) may require Administrator permissions to write even when authorized here.
+                      </p>
+                    )}
+                    {!pathCheck.ok && pathCheck.error && (
+                      <p className="text-[11px] font-medium text-status-err" role="alert">
+                        {pathCheck.error}
+                      </p>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+
+            {selectedFolder && (
+              <div className="rounded-md border border-line bg-surface p-3.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <p className="font-mono text-[11px] text-ink-subtle">
+                    Folder entries: <span className="text-ink">{selectedFolder}</span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFolder(null)}
+                    className="text-ink-subtle hover:text-ink"
+                    aria-label="Close folder preview"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
+                {browseLoading && browsedEntries.length === 0 ? (
+                  <p className="text-xs text-ink-muted">Loading folder entries...</p>
+                ) : browsedEntries.length === 0 ? (
+                  <p className="text-xs text-ink-muted">No visible files at this level.</p>
+                ) : (
+                  <div className="divide-y divide-line text-xs">
+                    {browsedEntries.map((ent) => (
+                      <div key={ent.path} className="flex items-center justify-between gap-3 py-1.5">
+                        <span className="truncate font-mono text-ink">
+                          {ent.kind === 'directory' ? `[DIR] ${ent.name}` : ent.name}
+                        </span>
+                        <span className="shrink-0 font-mono text-[11px] text-ink-subtle tabular-nums">
+                          {ent.kind === 'file' ? formatBytes(ent.sizeBytes) : 'folder'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {browseCursor && (
+                  <button
+                    type="button"
+                    disabled={browseLoading}
+                    onClick={() => void handleBrowseFolder(selectedFolder, browseCursor)}
+                    className="hl-btn-secondary hl-btn-sm mt-2"
+                  >
+                    {browseLoading ? 'Loading...' : 'Load more entries'}
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -712,14 +1115,14 @@ function ComputerView(p: UnifiedDashboardDataProps) {
           <div className="mt-3 rounded-md border border-line bg-surface p-3.5 text-xs text-ink-muted">
             Active file-access boundaries are stored inside{' '}
             <code className="font-mono text-ink">{p.installation?.configFile ?? 'config/agent.json'}</code> under{' '}
-            <code className="font-mono text-ink">allowedRoots</code>. Default fresh setups start with zero exposed directories until you add paths intentionally.
+            <code className="font-mono text-ink">allowedRoots</code>.
           </div>
         )}
       </section>
 
       {/* Running Applications (when present in preview) */}
       {p.processes && p.processes.length > 0 && (
-        <section className="rounded-lg border border-line bg-canvas p-5">
+        <section data-gsap="reveal" className="hl-card rounded-lg border border-line bg-canvas p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-sm font-semibold text-ink">Running Applications</h2>
@@ -748,7 +1151,7 @@ function ComputerView(p: UnifiedDashboardDataProps) {
               </thead>
               <tbody className="divide-y divide-line">
                 {filteredProcesses.slice(0, 8).map((proc) => (
-                  <tr key={proc.pid}>
+                  <tr key={proc.pid} className="transition-colors hover:bg-surface/60">
                     <td className="px-3.5 py-2 font-mono text-[11px] text-ink-subtle tabular-nums">{proc.pid}</td>
                     <td className="px-3 py-2 font-mono text-ink">{proc.name}</td>
                     <td className="px-3 py-2 text-[11px] text-ink-muted">
@@ -762,7 +1165,7 @@ function ComputerView(p: UnifiedDashboardDataProps) {
                         <button
                           type="button"
                           onClick={() => p.onTerminateProcess?.(proc.pid)}
-                          className="rounded border border-line bg-canvas px-2 py-0.5 text-[11px] text-ink hover:bg-surface"
+                          className="hl-btn-secondary hl-btn-sm"
                         >
                           Stop session
                         </button>
@@ -843,17 +1246,13 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
     return (
       <tr key={t.id} className="hover:bg-surface/60">
         <td className="px-4 py-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-ink">{t.displayName}</span>
             {t.recommended && (
-              <span className="rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted">
-                Required
-              </span>
+              <span className="font-mono text-[10px] text-ink-subtle">· Required</span>
             )}
             {t.custom && (
-              <span className="rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted">
-                Custom
-              </span>
+              <span className="font-mono text-[10px] text-ink-subtle">· Custom</span>
             )}
           </div>
           {t.notes && <p className="mt-0.5 text-[11px] text-ink-muted">{t.notes}</p>}
@@ -877,7 +1276,7 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
 
   return (
     <div className="space-y-6">
-      <section className="rounded-lg border border-line bg-canvas p-5">
+      <section data-gsap="hero" className="hl-card rounded-lg border border-line bg-canvas p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="font-display text-lg font-semibold text-ink">Tools and Apps</h1>
@@ -889,7 +1288,7 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
             type="button"
             disabled={inv?.status === 'scanning'}
             onClick={() => void p.onScanAndSync()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-xs font-medium text-canvas hover:bg-accent-hover disabled:opacity-50 whitespace-nowrap shrink-0"
+            className="hl-btn-primary hl-btn-sm"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${inv?.status === 'scanning' ? 'animate-spin' : ''}`} />
             {inv?.status === 'scanning' ? `Scanning ${inv.progressPercent}%` : 'Scan & Sync'}
@@ -972,7 +1371,7 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
 
       {/* Partial scan / skipped permission paths */}
       {inv && inv.skippedLocations.length > 0 && (
-        <section className="rounded-lg border border-line bg-canvas p-4 text-xs">
+        <section className="hl-card rounded-lg border border-line bg-canvas p-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-status-warn">
               <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -983,7 +1382,7 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
             <button
               type="button"
               onClick={() => void p.onScanAndSync({ elevatedScan: true })}
-              className="rounded-md border border-line bg-surface px-3 py-1 text-xs font-medium text-ink hover:bg-canvas whitespace-nowrap"
+              className="hl-btn-secondary hl-btn-sm"
             >
               Run scan-only elevation (UAC)
             </button>
@@ -1002,7 +1401,7 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
       )}
 
       {/* Required Tools Table */}
-      <section className="overflow-hidden rounded-lg border border-line bg-canvas">
+      <section data-gsap="reveal" className="hl-card overflow-hidden rounded-lg border border-line bg-canvas">
         <div className="border-b border-line px-4 py-3 sm:px-5">
           <h2 className="font-display text-sm font-semibold text-ink">Required Tools</h2>
           <p className="mt-0.5 text-xs text-ink-muted">
@@ -1036,7 +1435,7 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
       </section>
 
       {/* Other Developer Tools Table */}
-      <section className="overflow-hidden rounded-lg border border-line bg-canvas">
+      <section data-gsap="reveal" className="hl-card overflow-hidden rounded-lg border border-line bg-canvas">
         <div className="border-b border-line px-4 py-3 sm:px-5">
           <h2 className="font-display text-sm font-semibold text-ink">Other Developer Tools &amp; Apps</h2>
           <p className="mt-0.5 text-xs text-ink-muted">
@@ -1071,7 +1470,7 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
       </section>
 
       {/* MCP Tool Capabilities Disclosure */}
-      <details className="rounded-lg border border-line bg-canvas">
+      <details className="hl-card rounded-lg border border-line bg-canvas">
         <summary className="cursor-pointer px-4 py-3 font-display text-sm font-semibold text-ink sm:px-5">
           AI Capability Registry ({p.tools.length} MCP tools)
         </summary>
@@ -1098,20 +1497,71 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
  * ==========================================================================*/
 function ActivityView(p: UnifiedDashboardDataProps) {
   const [filterClient, setFilterClient] = useState<string>('all');
+  const [filterStatus, setFilterStatus] = useState<string>('all');
+  const [searchText, setSearchText] = useState<string>('');
 
-  const visibleCalls = p.toolCalls.filter(
-    (c) => filterClient === 'all' || c.clientId === filterClient
-  );
+  const q = searchText.trim().toLowerCase();
+  const visibleCalls = p.toolCalls.filter((c) => {
+    if (filterClient !== 'all' && c.clientId !== filterClient) return false;
+    if (filterStatus !== 'all' && c.status !== filterStatus) return false;
+    if (!q) return true;
+    return (
+      c.clientName.toLowerCase().includes(q) ||
+      c.toolName.toLowerCase().includes(q) ||
+      c.argumentsSummary.toLowerCase().includes(q) ||
+      c.requestId.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="space-y-6">
-      <section className="rounded-lg border border-line bg-canvas p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <section data-gsap="hero" className="hl-card rounded-lg border border-line bg-canvas p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="font-display text-lg font-semibold text-ink">Activity</h1>
             <p className="mt-1 text-xs text-ink-muted">
-              Plain-English record of AI app actions, approval decisions, and system tool scans.
+              Plain-English record of AI app actions, approval decisions, and multi-client concurrency queue (up to{' '}
+              <span className="font-mono tabular-nums">{p.system?.maxConcurrentRequests ?? 24}</span> parallel).
             </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {p.mode === 'preview' && p.onSimulateConcurrencyBurst && (
+              <button
+                type="button"
+                onClick={p.onSimulateConcurrencyBurst}
+                className="hl-btn-primary hl-btn-sm"
+              >
+                <Activity className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Simulate 12-client burst</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                downloadJsonFile(
+                  `hostline-activity-${new Date().toISOString().slice(0, 10)}.json`,
+                  { exportedAt: new Date().toISOString(), count: visibleCalls.length, calls: visibleCalls }
+                )
+              }
+              className="hl-btn-secondary hl-btn-sm"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Export activity (.json)</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-ink-subtle" />
+            <input
+              type="search"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="Search client, tool, or arguments..."
+              aria-label="Search activity"
+              className="w-full rounded-md border border-line bg-surface py-1.5 pr-3 pl-8 text-xs text-ink"
+            />
           </div>
           <select
             value={filterClient}
@@ -1125,6 +1575,20 @@ function ActivityView(p: UnifiedDashboardDataProps) {
                 {c.displayName}
               </option>
             ))}
+          </select>
+          <select
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value)}
+            aria-label="Filter by status"
+            className="rounded-md border border-line bg-surface px-3 py-1.5 text-xs text-ink"
+          >
+            <option value="all">All Statuses</option>
+            <option value="completed">Completed</option>
+            <option value="awaiting_approval">Awaiting Approval</option>
+            <option value="running">Running</option>
+            <option value="queued">Queued</option>
+            <option value="denied">Denied</option>
+            <option value="error">Error</option>
           </select>
         </div>
 
@@ -1147,7 +1611,7 @@ function ActivityView(p: UnifiedDashboardDataProps) {
                       <button
                         type="button"
                         onClick={() => void p.onCancelToolCall?.(call.requestId)}
-                        className="rounded border border-line bg-canvas px-2 py-0.5 text-[11px] text-ink hover:bg-surface-subtle"
+                        className="hl-btn-secondary hl-btn-sm"
                       >
                         Cancel
                       </button>
@@ -1190,31 +1654,126 @@ function ActivityView(p: UnifiedDashboardDataProps) {
 /* ============================================================================
  * 5. SECURITY
  * ==========================================================================*/
+const BLOCKED_SHELL_EXECUTABLES = new Set([
+  'cmd',
+  'cmd.exe',
+  'powershell',
+  'powershell.exe',
+  'pwsh',
+  'pwsh.exe',
+  'bash',
+  'bash.exe',
+  'sh',
+  'wscript',
+  'wscript.exe',
+  'cscript',
+  'cscript.exe',
+  'mshta',
+  'mshta.exe',
+  'rundll32',
+  'rundll32.exe',
+  'regsvr32',
+  'regsvr32.exe',
+]);
+
+function evaluateCommandPolicy(rawInput: string, allowlist: string[]): {
+  verdict: 'allowed' | 'blocked_shell' | 'not_allowlisted' | 'empty';
+  binary: string;
+  reason: string;
+} {
+  const parts = rawInput.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) {
+    return { verdict: 'empty', binary: '', reason: 'Enter a command above to test policy enforcement.' };
+  }
+  const binary = parts[0].replace(/^["']|["']$/g, '');
+  const baseName = binary.split(/[/\\]/).pop()?.toLowerCase() ?? binary.toLowerCase();
+
+  if (BLOCKED_SHELL_EXECUTABLES.has(baseName) || BLOCKED_SHELL_EXECUTABLES.has(`${baseName}.exe`)) {
+    return {
+      verdict: 'blocked_shell',
+      binary,
+      reason: `COMMAND_POLICY_BLOCKED: Shell interpreter "${baseName}" cannot be spawned by AI clients to prevent command chaining.`,
+    };
+  }
+
+  const normalizedAllow = allowlist.map((a) => a.toLowerCase());
+  const matched =
+    normalizedAllow.length > 0 &&
+    normalizedAllow.some((entry) => entry === binary.toLowerCase() || entry.endsWith(`\\${baseName}`) || entry.endsWith(`/${baseName}`));
+
+  if (!matched) {
+    return {
+      verdict: 'not_allowlisted',
+      binary,
+      reason:
+        allowlist.length === 0
+          ? `EXECUTABLE_NOT_ALLOWLISTED: Strict default has 0 allowed executables. Pass --allow-exec or add "${binary}" to agent.json.`
+          : `EXECUTABLE_NOT_ALLOWLISTED: "${binary}" is not in your ${allowlist.length} explicitly allowlisted executable(s).`,
+    };
+  }
+
+  return {
+    verdict: 'allowed',
+    binary,
+    reason: `ALLOWLISTED WITH APPROVAL: "${binary}" matches your allowlist and will prompt the Approval Queue with literal args before running.`,
+  };
+}
+
 function SecurityView(p: UnifiedDashboardDataProps) {
   const pol = p.policy;
+  const net = p.network;
   const allowlist = pol?.allowedExecutables ?? [];
+  const [dryRunCommand, setDryRunCommand] = useState('node -v');
+  const [newExecInput, setNewExecInput] = useState('');
+  const [execError, setExecError] = useState<string | null>(null);
+  const [tunnelProviderChoice, setTunnelProviderChoice] = useState<'cloudflared-quick' | 'custom-https'>(
+    net?.tunnelProvider === 'custom-https' ? 'custom-https' : 'cloudflared-quick'
+  );
+  const [customTunnelInput, setCustomTunnelInput] = useState(net?.customTunnelUrl ?? '');
+  const [copiedTunnelUrl, setCopiedTunnelUrl] = useState(false);
+
+  const policyCheck = evaluateCommandPolicy(dryRunCommand, allowlist);
+  const fullMcpTunnelUrl =
+    net?.tunnelEnabled && net.tunnelEndpoint ? `${net.tunnelEndpoint.replace(/\/+$/, '')}/mcp` : null;
+
+  const handleAddExecutable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = newExecInput.trim();
+    if (!raw || !p.onUpdatePolicy) return;
+    const base = raw.split(/[/\\]/).pop()?.toLowerCase() ?? raw.toLowerCase();
+    if (BLOCKED_SHELL_EXECUTABLES.has(base) || BLOCKED_SHELL_EXECUTABLES.has(`${base}.exe`)) {
+      setExecError(`Blocked: "${base}" is a shell/script interpreter and cannot be allowlisted.`);
+      return;
+    }
+    setExecError(null);
+    const nextList = Array.from(new Set([...allowlist, raw]));
+    const result = await p.onUpdatePolicy({ allowedExecutables: nextList });
+    if (result !== false) {
+      setNewExecInput('');
+    }
+  };
 
   return (
     <div className="space-y-6">
-      <section className="rounded-lg border border-line bg-canvas p-5">
-        <h1 className="font-display text-lg font-semibold text-ink">Security</h1>
+      <section data-gsap="hero" className="hl-card rounded-lg border border-line bg-canvas p-5">
+        <h1 className="font-display text-lg font-semibold text-ink">Security &amp; Web AI Tunnel</h1>
         <p className="mt-1 text-xs text-ink-muted">
-          Hostline keeps access restricted to this PC, protects tokens in your Windows DPAPI vault, and asks before making changes.
+          Hostline binds strictly to Windows loopback, seals keys inside DPAPI, gates writes/deletes/commands for your approval, and isolates optional Web AI tunnels solely to authenticated <code className="font-mono">/mcp</code>.
         </p>
 
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <div className="rounded-md border border-line bg-surface p-4 text-xs">
+        <div data-gsap="stagger-group" className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-4 text-xs">
             <p className="text-ink-subtle">Local-Only Network</p>
             <p className="mt-1 font-mono font-semibold text-ink">
               {pol ? `${pol.bindAddress}:${pol.port}` : `${BRAND.loopbackHost}:${BRAND.defaultPort}`}
             </p>
             <p className="mt-1 text-ink-muted">
-              Remote internet tunnels are{' '}
-              <strong className="text-ink">{pol?.remoteTunnelEnabled ? 'enabled' : 'disabled by default'}</strong>. Origin and CSRF headers are strictly verified.
+              Web AI HTTPS bridge is{' '}
+              <strong className="text-ink">{net?.tunnelEnabled ? 'connected (/mcp only)' : 'disabled by default'}</strong>. Admin <code className="font-mono">/api/v1/*</code> never accepts remote tunnel headers.
             </p>
           </div>
 
-          <div className="rounded-md border border-line bg-surface p-4 text-xs">
+          <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-4 text-xs">
             <p className="text-ink-subtle">Secret Vault Protection</p>
             <p className="mt-1 font-semibold text-ink">
               {pol?.dpapiVaultSealed ? 'Windows DPAPI (CurrentUser)' : 'POSIX 0600 file'}
@@ -1225,26 +1784,153 @@ function SecurityView(p: UnifiedDashboardDataProps) {
             </p>
           </div>
 
-          <div className="rounded-md border border-line bg-surface p-4 text-xs">
+          <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-4 text-xs">
             <p className="text-ink-subtle">Allowed Programs</p>
-            <p className="mt-1 font-semibold text-ink">
+            <p className="mt-1 font-semibold text-ink tabular-nums">
               {allowlist.length > 0 ? `${allowlist.length} explicit executables` : 'Strict default (0 allowed)'}
             </p>
             <p className="mt-1 text-ink-muted">
-              Every shell command validates exact binary identity, working folder, and explicit operator confirmation.
+              Shell interpreters are permanently blocked from <code className="font-mono">term.exec</code>; allowed binaries spawn directly with <code className="font-mono">shell: false</code>.
             </p>
           </div>
         </div>
       </section>
 
-      <section className="rounded-lg border border-line bg-canvas p-5">
+      {/* Opt-In HTTPS Tunnel for Web AI Chats */}
+      <section data-gsap="reveal" className="hl-card rounded-lg border border-line bg-canvas p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <Globe className="h-4 w-4 text-ink-muted" strokeWidth={1.75} />
+              <h2 className="font-display text-sm font-semibold text-ink">Web AI HTTPS Tunnel Bridge</h2>
+              <span
+                className={`font-mono text-[11px] ${
+                  net?.tunnelEnabled ? 'text-status-ok' : net?.tunnelStatus === 'error' ? 'text-status-err' : 'text-ink-subtle'
+                }`}
+              >
+                · {net?.tunnelEnabled ? 'Connected' : net?.tunnelStatus === 'starting' ? 'Starting...' : 'Off (Loopback only)'}
+              </span>
+            </div>
+            <p className="mt-1 max-w-2xl text-xs text-ink-muted">
+              Expose only the Bearer-authenticated <code className="font-mono">/mcp</code> endpoint over encrypted HTTPS so ChatGPT Web or Claude Web can reach your PC safely. Dashboard administration stays strictly local.
+            </p>
+          </div>
+          <Link to="/web-ai" className="hl-btn-secondary hl-btn-sm shrink-0">
+            <span>Open Web AI Setup Guide</span>
+            <ExternalLink className="h-3 w-3" />
+          </Link>
+        </div>
+
+        <div className="mt-4 space-y-4 rounded-md border border-line bg-surface p-4 text-xs">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="sm:w-56">
+              <label className="block text-[11px] font-medium text-ink-subtle">Tunnel provider</label>
+              <select
+                value={tunnelProviderChoice}
+                onChange={(e) => setTunnelProviderChoice(e.target.value as 'cloudflared-quick' | 'custom-https')}
+                className="mt-1 w-full rounded-md border border-line bg-canvas px-3 py-2 text-xs text-ink"
+              >
+                <option value="cloudflared-quick">Cloudflare Quick Tunnel (Free)</option>
+                <option value="custom-https">Custom HTTPS Reverse Proxy</option>
+              </select>
+            </div>
+
+            {tunnelProviderChoice === 'custom-https' && (
+              <div className="flex-1">
+                <label className="block text-[11px] font-medium text-ink-subtle">Custom HTTPS Origin</label>
+                <input
+                  type="url"
+                  value={customTunnelInput}
+                  onChange={(e) => setCustomTunnelInput(e.target.value)}
+                  placeholder="https://mcp.yourdomain.com"
+                  className="mt-1 w-full rounded-md border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink"
+                />
+              </div>
+            )}
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {p.onStartTunnel && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void p.onStartTunnel?.({
+                      provider: tunnelProviderChoice,
+                      customTunnelUrl: tunnelProviderChoice === 'custom-https' ? customTunnelInput : null,
+                    })
+                  }
+                  className="hl-btn-primary hl-btn-sm"
+                >
+                  {net?.tunnelEnabled ? 'Restart Tunnel' : 'Start HTTPS Tunnel'}
+                </button>
+              )}
+              {net?.tunnelEnabled && p.onStopTunnel && (
+                <button
+                  type="button"
+                  onClick={() => void p.onStopTunnel?.()}
+                  className="hl-btn-secondary hl-btn-sm"
+                >
+                  Stop Tunnel
+                </button>
+              )}
+            </div>
+          </div>
+
+          {fullMcpTunnelUrl && (
+            <div className="flex flex-col gap-2 rounded-md border border-line bg-canvas p-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-status-ok">Active Web AI MCP Endpoint</p>
+                <p className="mt-0.5 break-all font-mono text-xs text-ink">{fullMcpTunnelUrl}</p>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(fullMcpTunnelUrl);
+                    setCopiedTunnelUrl(true);
+                    window.setTimeout(() => setCopiedTunnelUrl(false), 1600);
+                  } catch {
+                    setCopiedTunnelUrl(false);
+                  }
+                }}
+                className="hl-btn-secondary hl-btn-sm shrink-0"
+              >
+                {copiedTunnelUrl ? <Check className="h-3.5 w-3.5 text-status-ok" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>{copiedTunnelUrl ? 'Copied' : 'Copy MCP URL'}</span>
+              </button>
+            </div>
+          )}
+
+          {p.mode === 'live' && net?.tunnelBinaryAvailable === false && tunnelProviderChoice === 'cloudflared-quick' && (
+            <p className="text-[11px] text-status-warn">
+              <code className="font-mono">cloudflared</code> was not found in PATH or Program Files. Install quickly via{' '}
+              <code className="font-mono">winget install Cloudflare.cloudflared</code>, or select Custom HTTPS Reverse Proxy.
+            </p>
+          )}
+          {net?.tunnelLastError && (
+            <p className="text-[11px] text-status-err">{net.tunnelLastError}</p>
+          )}
+        </div>
+      </section>
+
+      {/* All 5 Approval & Confirmation Rules */}
+      <section data-gsap="reveal" className="hl-card rounded-lg border border-line bg-canvas p-5">
         <h2 className="font-display text-sm font-semibold text-ink">Approval &amp; Confirmation Rules</h2>
         <div className="mt-3 divide-y divide-line rounded-md border border-line bg-surface px-4 text-xs">
           {[
             {
+              key: 'confirmOnWrite' as const,
+              label: 'Confirm before writing or renaming files inside Read & Write folders',
+              val: pol?.confirmOnWrite ?? true,
+            },
+            {
               key: 'confirmOnDelete' as const,
               label: 'Confirm before deleting files or moving to Recycle Bin',
               val: pol?.confirmOnDelete ?? true,
+            },
+            {
+              key: 'confirmOnExec' as const,
+              label: 'Confirm before running any allowlisted CLI executable',
+              val: pol?.confirmOnExec ?? true,
             },
             {
               key: 'confirmOnProcessTerminate' as const,
@@ -1259,11 +1945,15 @@ function SecurityView(p: UnifiedDashboardDataProps) {
           ].map((rule) => (
             <div key={rule.key} className="flex items-center justify-between gap-3 py-3">
               <span className="text-ink">{rule.label}</span>
-              {p.mode === 'preview' && p.onUpdatePolicy ? (
+              {p.onUpdatePolicy ? (
                 <button
                   type="button"
-                  onClick={() => p.onUpdatePolicy?.({ [rule.key]: !rule.val })}
-                  className="rounded border border-line bg-canvas px-2.5 py-1 font-mono text-[11px] text-ink hover:bg-surface-subtle"
+                  onClick={() => void p.onUpdatePolicy?.({ [rule.key]: !rule.val })}
+                  className={`hl-btn-sm rounded border px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                    rule.val
+                      ? 'border-line bg-canvas text-status-ok hover:border-line-strong'
+                      : 'border-line bg-surface-subtle text-status-warn hover:border-line-strong'
+                  }`}
                 >
                   {rule.val ? 'Required' : 'Bypassed'}
                 </button>
@@ -1276,18 +1966,109 @@ function SecurityView(p: UnifiedDashboardDataProps) {
           ))}
         </div>
 
-        {allowlist.length > 0 && (
-          <div className="mt-4">
-            <p className="text-xs font-medium text-ink">Configured Executable Allowlist</p>
-            <div className="mt-1.5 space-y-1 rounded-md border border-line bg-surface p-3 font-mono text-[11px] text-ink-muted">
-              {allowlist.map((exe) => (
-                <div key={exe} className="break-all">
-                  {exe}
-                </div>
+        {/* Interactive Command Policy Dry-Run Checker */}
+        <div className="mt-5 border-t border-line pt-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-ink">Command Safety Dry-Run Checker</h3>
+              <p className="mt-0.5 text-[11px] text-ink-muted">
+                Test whether a binary or command string is permitted under Hostline&apos;s current allowlist without running anything.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {['node -v', 'git status', 'powershell -Command whoami', 'cmd /c dir'].map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  onClick={() => setDryRunCommand(sample)}
+                  className="rounded border border-line bg-surface px-2 py-1 font-mono text-[10px] text-ink-muted transition-colors hover:border-line-strong hover:text-ink"
+                >
+                  {sample}
+                </button>
               ))}
             </div>
           </div>
-        )}
+
+          <input
+            type="text"
+            value={dryRunCommand}
+            onChange={(e) => setDryRunCommand(e.target.value)}
+            placeholder="Type a command like: node -v or powershell -Command dir"
+            className="mt-2.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink"
+          />
+
+          <div
+            className={`mt-2.5 rounded-md border p-3 text-xs ${
+              policyCheck.verdict === 'allowed'
+                ? 'border-line bg-surface text-status-ok'
+                : policyCheck.verdict === 'empty'
+                  ? 'border-line bg-surface text-ink-muted'
+                  : 'border-line bg-surface text-status-err'
+            }`}
+          >
+            <p className="font-mono text-[11px] font-medium">{policyCheck.reason}</p>
+          </div>
+        </div>
+
+        {/* Interactive Allowed Executables Manager */}
+        <div className="mt-5 border-t border-line pt-5">
+          <h3 className="text-xs font-semibold text-ink">Configured Executable Allowlist</h3>
+          <p className="mt-0.5 text-[11px] text-ink-muted">
+            Add specific compilers or CLI tools (e.g. <code className="font-mono">node</code>, <code className="font-mono">git</code>, <code className="font-mono">python</code>). Shell interpreters are blocked automatically.
+          </p>
+
+          {p.onUpdatePolicy && (
+            <form onSubmit={handleAddExecutable} className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                value={newExecInput}
+                onChange={(e) => {
+                  setNewExecInput(e.target.value);
+                  setExecError(null);
+                }}
+                placeholder="C:\Program Files\nodejs\node.exe or git"
+                className="flex-1 rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink"
+              />
+              <button
+                type="submit"
+                disabled={!newExecInput.trim()}
+                className="hl-btn-primary hl-btn-sm shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add executable
+              </button>
+            </form>
+          )}
+          {execError && <p className="mt-1.5 text-[11px] text-status-err">{execError}</p>}
+
+          <div className="mt-3 divide-y divide-line rounded-md border border-line bg-surface">
+            {allowlist.length === 0 ? (
+              <p className="px-3.5 py-3 text-xs text-ink-muted">
+                No executables allowlisted — CLI execution is strictly disabled until you allow a tool.
+              </p>
+            ) : (
+              allowlist.map((exe) => (
+                <div key={exe} className="flex items-center justify-between gap-2 px-3.5 py-2 font-mono text-[11px] text-ink">
+                  <span className="break-all">{exe}</span>
+                  {p.onUpdatePolicy && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void p.onUpdatePolicy?.({
+                          allowedExecutables: allowlist.filter((item) => item !== exe),
+                        })
+                      }
+                      aria-label={`Remove ${exe}`}
+                      className="shrink-0 text-ink-subtle hover:text-status-err"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
       </section>
     </div>
   );
@@ -1299,14 +2080,36 @@ function SecurityView(p: UnifiedDashboardDataProps) {
 function SettingsView(p: UnifiedDashboardDataProps) {
   const [draftConfig, setDraftConfig] = useState(p.configJson ?? '');
   const [saveErr, setSaveErr] = useState<string | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  useEffect(() => {
+    setDraftConfig(p.configJson ?? '');
+  }, [p.configJson]);
 
   return (
     <div className="space-y-6">
-      <section className="rounded-lg border border-line bg-canvas p-5">
-        <h1 className="font-display text-lg font-semibold text-ink">Settings &amp; Installation</h1>
-        <p className="mt-1 text-xs text-ink-muted">
-          Adaptive installation paths, safe 12-step updates, uninstallation behavior, and expandable technical logs.
-        </p>
+      <section data-gsap="hero" className="hl-card rounded-lg border border-line bg-canvas p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="font-display text-lg font-semibold text-ink">Settings &amp; Installation</h1>
+            <p className="mt-1 text-xs text-ink-muted">
+              Adaptive installation paths, safe 12-step updates, uninstallation behavior, and expandable technical logs.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              downloadJsonFile(
+                `hostline-diagnostics-${new Date().toISOString().slice(0, 10)}.json`,
+                buildSanitizedDiagnostics(p)
+              )
+            }
+            className="hl-btn-secondary hl-btn-sm"
+          >
+            <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>Download diagnostic bundle</span>
+          </button>
+        </div>
 
         {p.installation && (
           <dl className="mt-4 divide-y divide-line rounded-md border border-line bg-surface px-4 text-xs">
@@ -1328,15 +2131,15 @@ function SettingsView(p: UnifiedDashboardDataProps) {
         )}
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-lg border border-line bg-canvas p-5 text-xs">
+      <div data-gsap="stagger-group" className="grid gap-6 lg:grid-cols-2">
+        <section data-gsap="stagger-item" className="hl-card rounded-lg border border-line bg-canvas p-5 text-xs">
           <h2 className="font-display text-sm font-semibold text-ink">Updates &amp; Automatic Rollback</h2>
           <p className="mt-1.5 leading-relaxed text-ink-muted">
             Updates run safely from your <strong className="text-ink">Hostline Desktop Controller</strong> (option 6). Every release verifies the GitHub tag and SHA-256 checksum before extracting, runs frozen-lockfile installs and MCP tests, and automatically restores your previous working installation if anything fails—never touching your config, DPAPI vault, or logs.
           </p>
         </section>
 
-        <section className="rounded-lg border border-line bg-canvas p-5 text-xs">
+        <section data-gsap="stagger-item" className="hl-card rounded-lg border border-line bg-canvas p-5 text-xs">
           <h2 className="font-display text-sm font-semibold text-ink">Safe Uninstallation</h2>
           <p className="mt-1.5 leading-relaxed text-ink-muted">
             Uninstalling from the Desktop Controller (option 9) or <code className="font-mono">hostline-uninstall.bat</code>{' '}
@@ -1344,38 +2147,46 @@ function SettingsView(p: UnifiedDashboardDataProps) {
           </p>
           <Link
             to="/download"
-            className="mt-3 inline-block font-medium text-ink hover:underline"
+            className="hl-link-glide mt-3 inline-flex font-medium text-ink"
           >
             Download installer &amp; uninstaller scripts →
           </Link>
         </section>
       </div>
 
-      {p.mode === 'preview' && p.onSaveConfigJson && (
-        <section className="rounded-lg border border-line bg-canvas p-5">
-          <h2 className="font-display text-sm font-semibold text-ink">Agent Configuration (Preview JSON)</h2>
+      {p.onSaveConfigJson && (
+        <section data-gsap="reveal" className="hl-card rounded-lg border border-line bg-canvas p-5">
+          <h2 className="font-display text-sm font-semibold text-ink">
+            Agent Configuration ({p.mode === 'live' ? 'Live agent.json' : 'Preview JSON'})
+          </h2>
           <textarea
             value={draftConfig}
             onChange={(e) => setDraftConfig(e.target.value)}
-            rows={8}
+            rows={10}
             className="hl-scroll mt-3 w-full rounded-md border border-line bg-surface p-3 font-mono text-[11px] text-ink focus:border-accent focus:outline-none"
           />
           {saveErr && <p className="mt-1.5 text-xs text-status-err">{saveErr}</p>}
           <button
             type="button"
-            onClick={() => {
-              const res = p.onSaveConfigJson?.(draftConfig);
-              setSaveErr(res && !res.ok ? res.error ?? 'Invalid JSON' : null);
+            disabled={savingConfig}
+            onClick={async () => {
+              setSavingConfig(true);
+              try {
+                const res = await p.onSaveConfigJson?.(draftConfig);
+                setSaveErr(res && !res.ok ? res.error ?? 'Invalid JSON' : null);
+              } finally {
+                setSavingConfig(false);
+              }
             }}
-            className="mt-2 rounded-md bg-accent px-3.5 py-1.5 text-xs font-medium text-canvas hover:bg-accent-hover"
+            className="hl-btn-primary hl-btn-sm mt-2"
           >
-            Validate &amp; save preview config
+            {savingConfig ? 'Saving...' : p.mode === 'live' ? 'Save to agent.json' : 'Validate & save preview config'}
           </button>
         </section>
       )}
 
       {/* Collapsible Technical Diagnostics (Audit & Logs) */}
-      <details className="rounded-lg border border-line bg-canvas">
+      <details className="hl-card rounded-lg border border-line bg-canvas">
         <summary className="cursor-pointer px-4 py-3 font-display text-sm font-semibold text-ink sm:px-5">
           Technical Diagnostics, Audit Trail &amp; Logs ({p.audit.length} audit · {p.logs.length} logs)
         </summary>

@@ -1,9 +1,9 @@
+import { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowDown,
   ArrowRight,
   ArrowUpRight,
-  FolderTree,
+  FolderCheck,
   HardDrive,
   KeyRound,
   Layers,
@@ -12,19 +12,23 @@ import {
 } from 'lucide-react';
 import { BRAND } from '../config/brand';
 import { ServiceIcon } from '../components/ServiceIcon';
-import { CodeBlock } from '../components/CodeBlock';
+import { ConsoleMiniPreview } from '../components/ConsoleMiniPreview';
+import { ThreeBridgeCanvas } from '../components/ThreeBridgeCanvas';
+import { WindowsMark } from '../components/WindowsMark';
+import { useGsapMotion } from '../utils/gsapMotion';
+import { useViewportProfile } from '../utils/useViewportProfile';
 
 const AI_CLIENTS = [
-  { icon: 'chatgpt', name: 'ChatGPT', transport: 'Streamable HTTP' },
-  { icon: 'claude', name: 'Claude Desktop', transport: 'stdio bridge' },
-  { icon: 'codex', name: 'Codex CLI', transport: 'stdio bridge' },
-  { icon: 'antigravity', name: 'Antigravity CLI', transport: 'Streamable HTTP' },
+  { icon: 'chatgpt', name: 'ChatGPT' },
+  { icon: 'claude', name: 'Claude' },
+  { icon: 'codex', name: 'Codex' },
+  { icon: 'antigravity', name: 'Antigravity' },
 ];
 
 const WORKSTATION_TOOLS = [
-  { icon: 'windows', name: 'Windows 10/11' },
+  { icon: 'windows', name: 'Windows 10 & 11' },
   { icon: 'chrome', name: 'Chrome' },
-  { icon: 'powershell', name: 'PowerShell 7' },
+  { icon: 'powershell', name: 'PowerShell' },
   { icon: 'nodejs', name: 'Node.js' },
   { icon: 'git', name: 'Git' },
   { icon: 'vscode', name: 'VS Code' },
@@ -33,390 +37,269 @@ const WORKSTATION_TOOLS = [
 
 const CAPABILITIES = [
   {
-    index: '01.',
-    title: 'Multi-client MCP isolation',
-    description:
-      'ChatGPT, Claude, Codex, and Antigravity CLI each receive an independent token, session ID, request queue, timeout budget, and audit history. Overlapping writes serialize through path-scoped advisory locks.',
     icon: Layers,
+    title: 'Independent client tokens',
+    body: 'Each assistant keeps its own key and permission profile so you can pause or revoke one app without interrupting the others.',
   },
   {
-    index: '02.',
-    title: 'Allowlisted filesystem and storage',
-    description:
-      'Installation starts with zero exposed folders. Directories must be added explicitly, and every read, write, or search resolves canonical paths to reject symlink and traversal escapes.',
-    icon: FolderTree,
+    icon: FolderCheck,
+    title: 'Explicit folder allowlist',
+    body: 'Fresh setups share zero folders by default. Symlink and junction escapes outside approved directories are blocked automatically.',
   },
   {
-    index: '03.',
-    title: 'Independent terminal sessions',
-    description:
-      'Run separate PowerShell 7 and CMD sessions bound to specific clients or local operators. Policy checks screen elevated commands, registry edits, and destructive verbs before execution.',
     icon: Terminal,
+    title: 'Approval before execution',
+    body: 'File edits, deletions, and local terminal commands pause until you confirm or deny them inside the Chrome console.',
   },
   {
-    index: '04.',
-    title: 'Process and PID inspection',
-    description:
-      'Monitor CPU, memory, thread count, and ownership across Hostline-managed and host Windows processes. Terminating a process always passes through explicit confirmation.',
     icon: HardDrive,
+    title: 'Read-only Windows scan',
+    body: 'Detects Node.js, Python, Git, PowerShell, VS Code, and Docker across local drives without modifying system settings.',
   },
+];
+
+const PRIVACY_DEFAULTS = [
+  { label: 'Network interface', value: `${BRAND.loopbackHost}:${BRAND.defaultPort}` },
+  { label: 'Remote access', value: 'Disabled by default' },
+  { label: 'Shared folders on install', value: 'None — explicit opt-in' },
+  { label: 'Credential vault', value: 'Windows DPAPI sealed' },
+  { label: 'Destructive commands', value: 'Prompt for confirmation' },
 ];
 
 const INSTALL_STEPS = [
   {
     num: '1',
-    title: 'Download the bootstrapper',
-    body: `Fetch ${BRAND.installerFilename} from /download. The script is plain text so every line can be audited before running.`,
+    title: 'Save hostline-setup.bat',
+    body: 'Download the readable Windows script cleanly from the Download page.',
   },
   {
     num: '2',
-    title: 'Review local discovery',
-    body: 'Inspects OS build, architecture, volume metadata, available runtimes, and port 48721 without scanning personal files.',
+    title: 'Verify environment',
+    body: 'Checks Windows, Node.js 20+, and picks an accessible user folder.',
   },
   {
     num: '3',
-    title: 'Confirm changes explicitly',
-    body: 'Explains planned directories and loopback binding, then stops until you type yes. Existing services are never terminated.',
+    title: 'Create Desktop icon',
+    body: 'Confirms paths with you once, builds safely, and adds a single Desktop launcher.',
   },
   {
     num: '4',
-    title: 'Manage locally in Chrome',
-    body: `Opens http://${BRAND.loopbackHost}:${BRAND.defaultPort} with unique DPAPI-protected credentials. Closing the tab leaves the agent running.`,
+    title: 'Manage in Chrome',
+    body: `Opens your private control dashboard at ${BRAND.loopbackHost}:${BRAND.defaultPort}.`,
   },
 ];
 
 export function LandingPage() {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const viewport = useViewportProfile();
+
+  useGsapMotion(containerRef, []);
+
   return (
-    <div className="bg-canvas text-ink">
-      {/* Hero Split */}
-      <section className="border-b border-line">
-        <div className="mx-auto grid max-w-6xl items-stretch gap-8 px-4 py-10 sm:gap-10 sm:px-6 sm:py-16 lg:grid-cols-12 lg:gap-12 lg:py-20">
-          <div className="flex flex-col justify-center lg:col-span-6">
-            <p className="text-xs font-medium text-ink-muted">
-              Windows 10 &amp; 11 · {BRAND.mcpTransportSpec}
-            </p>
-            <h1 className="mt-3 font-display text-[clamp(2rem,4vw,3.5rem)] font-semibold leading-[1.08] tracking-tight text-ink sm:mt-4">
-              Local-first Windows orchestration for AI clients.
+    <div ref={containerRef} className="bg-canvas text-ink">
+      {/* 1. Viewport-Balanced Split Hero — Dynamic Mobile/Tablet/Desktop Sizing */}
+      <section className="relative flex items-center overflow-x-clip lg:min-h-[calc(100svh-4rem)]">
+        <div className="hl-shell grid items-center gap-5 py-6 sm:gap-8 sm:py-10 lg:grid-cols-12 lg:gap-8 lg:py-8">
+          {/* Left Copy & Actions */}
+          <div className="flex flex-col justify-center lg:col-span-5">
+            <h1
+              data-gsap="hero"
+              className="hl-hero-title font-display font-medium leading-[0.98] tracking-[-0.04em] text-ink"
+            >
+              Local Windows control for every AI client.
             </h1>
-            <p className="mt-4 max-w-xl text-sm leading-relaxed text-ink-muted sm:mt-5 sm:text-base">
-              Connect ChatGPT, Claude, Codex, and Antigravity CLI to a Windows workstation through
-              a single authenticated loopback agent. Every directory, shell session, and client
-              token stays under explicit local control.
+
+            <p
+              data-gsap="hero"
+              className="hl-hero-lead mt-4 max-w-lg leading-[1.58] text-ink-muted sm:mt-6"
+            >
+              Connect ChatGPT, Claude, Codex, and Antigravity CLI to your workstation through one
+              loopback bridge inside the folders and tools you approve.
             </p>
 
-            <div className="mt-7 flex flex-col gap-3 sm:mt-8 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4">
+            <div
+              data-gsap="hero"
+              className={`mt-6 flex gap-3 sm:mt-8 ${
+                viewport.buttonLayout === 'stack'
+                  ? 'flex-col'
+                  : 'flex-row flex-wrap items-center'
+              }`}
+            >
               <Link
                 to="/download"
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-transparent bg-ink px-5 py-2.5 text-sm font-medium text-canvas shadow-sm transition-all duration-150 hover:opacity-90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto dark:border-line-strong dark:bg-surface-subtle dark:text-ink dark:hover:bg-[#232730]"
+                className={`hl-btn-download ${
+                  viewport.buttonLayout === 'stack' ? 'w-full' : 'w-auto'
+                }`}
               >
-                <ServiceIcon name="windows" size={16} />
-                <span>Download Windows Setup</span>
+                <WindowsMark size={14} />
+                <span>Download for Windows</span>
               </Link>
               <Link
                 to="/html-dev"
-                className="group inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 text-sm font-medium text-ink underline-offset-4 transition-colors hover:text-ink-muted hover:underline whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto sm:justify-start"
+                className={`hl-btn-secondary group ${
+                  viewport.buttonLayout === 'stack' ? 'w-full' : 'w-auto'
+                }`}
               >
                 <span>Open sample preview</span>
-                <ArrowUpRight className="h-4 w-4 text-ink-muted transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" strokeWidth={1.75} />
+                <ArrowUpRight
+                  className="h-4 w-4 text-ink-muted transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                  strokeWidth={1.75}
+                />
               </Link>
             </div>
 
-            <div className="mt-8 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line pt-5 text-xs text-ink-muted sm:mt-10 sm:flex sm:flex-wrap sm:items-center sm:gap-x-6 sm:pt-6">
+            {/* Frameless AI Client Logos — balanced 2x2 on phones, single row on tablets/desktops */}
+            <div
+              data-gsap="hero"
+              className="mt-7 grid grid-cols-2 gap-x-5 gap-y-3 text-sm font-medium text-ink-muted sm:mt-9 sm:flex sm:flex-wrap sm:items-center sm:gap-x-7 sm:gap-y-4 lg:mt-11"
+            >
               {AI_CLIENTS.map((client) => (
-                <span key={client.name} className="inline-flex items-center gap-2 whitespace-nowrap">
-                  <ServiceIcon name={client.icon} size={16} />
+                <span
+                  key={client.name}
+                  className="hl-hover-lift inline-flex items-center gap-2.5 whitespace-nowrap hover:text-ink"
+                >
+                  <ServiceIcon name={client.icon} size={18} />
                   <span>{client.name}</span>
                 </span>
               ))}
             </div>
           </div>
 
-          <div className="lg:col-span-6">
-            <div className="group relative h-full min-h-[220px] overflow-hidden rounded-lg border border-line bg-surface transition-colors hover:border-line-strong sm:min-h-[300px]">
-              <img
-                src={BRAND.assets.heroWorkstation}
-                alt="Minimalist Windows developer workstation running a local monochrome terminal console"
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.02]"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Full-width 4-column technical facts strip (symmetric borders on mobile & desktop) */}
-        <div className="border-t border-line bg-line">
-          <div className="mx-auto grid max-w-6xl grid-cols-2 gap-px md:grid-cols-4">
-            {[
-              { label: 'Default listener', value: `${BRAND.loopbackHost}:${BRAND.defaultPort}` },
-              { label: 'Remote tunnel', value: 'Disabled by default' },
-              { label: 'Initial file roots', value: '0 allowlisted paths' },
-              { label: 'Secret vault', value: 'Windows DPAPI' },
-            ].map((item) => (
-              <div key={item.label} className="bg-surface px-4 py-4 sm:px-6 sm:py-5">
-                <p className="text-[11px] text-ink-subtle sm:text-xs">{item.label}</p>
-                <p className="mt-1 font-mono text-xs font-medium text-ink tabular-nums sm:text-sm">
-                  {item.value}
-                </p>
-              </div>
-            ))}
+          {/* Right Cinematic 3D Stage — Blunt, Heavily Blurred Edges & Corners (Zero Hard Boundary) */}
+          <div data-gsap="hero" className="relative lg:col-span-7">
+            <div
+              aria-hidden="true"
+              className="hl-aura-feather pointer-events-none absolute inset-6 rounded-[64px] bg-gradient-to-br from-[#2563eb]/14 via-[#0f172a]/8 to-[#38bdf8]/12 blur-[48px] sm:inset-12 sm:rounded-[88px] sm:blur-[56px] dark:from-[#2563eb]/22 dark:via-[#0b1120]/45 dark:to-[#0ea5e9]/16"
+            />
+            <ThreeBridgeCanvas className="hl-hero-stage relative z-10 w-full" />
+            <div
+              aria-hidden="true"
+              className="hl-edge-defocus pointer-events-none absolute inset-0 z-20 backdrop-blur-[5px]"
+            />
           </div>
         </div>
       </section>
 
-      {/* Architecture Illustration — vertical stack on mobile, 3-col horizontal on md+ */}
-      <section className="border-b border-line py-14 sm:py-20">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div className="max-w-2xl">
-            <h2 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
-              Clear trust boundary between AI clients and Windows
+      {/* 2. Open Typographic Capabilities Grid (Zero Box Frames / Zero Boundary Noise) */}
+      <section className="py-12 sm:py-20 lg:py-24">
+        <div className="hl-shell">
+          <div data-gsap="reveal" className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+            <h2 className="max-w-xl font-display text-2xl font-medium tracking-[-0.025em] text-ink sm:text-4xl">
+              Explicit boundaries at every step.
             </h2>
-            <p className="mt-3 text-sm leading-relaxed text-ink-muted sm:text-base">
-              External clients never gain direct shell or drive access. Requests cross a loopback
-              transport, pass per-client token and policy checks, and execute strictly inside
-              approved roots.
-            </p>
-          </div>
-
-          <div className="mt-8 rounded-lg border border-line bg-surface p-4 sm:mt-10 sm:p-6 md:p-8">
-            <div className="grid grid-cols-1 items-center gap-4 md:grid-cols-12">
-              {/* AI Clients */}
-              <div className="space-y-2 md:col-span-3 md:space-y-2.5">
-                <p className="text-xs font-medium text-ink-subtle">External AI clients</p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-1 md:gap-2.5">
-                  {AI_CLIENTS.map((c) => (
-                    <div
-                      key={c.name}
-                      className="flex items-center justify-between rounded-md border border-line bg-canvas px-3 py-2.5"
-                    >
-                      <span className="inline-flex min-w-0 items-center gap-2 text-xs font-medium text-ink">
-                        <ServiceIcon name={c.icon} size={16} />
-                        <span className="truncate">{c.name}</span>
-                      </span>
-                      <span className="ml-2 shrink-0 font-mono text-[10px] text-ink-subtle">scoped</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Connector 1 */}
-              <div className="flex flex-col items-center justify-center py-1 text-ink-subtle md:col-span-1 md:py-0">
-                <ArrowDown className="h-4 w-4 md:hidden" strokeWidth={1.5} />
-                <svg viewBox="0 0 60 20" className="hidden w-full md:block" fill="none" aria-hidden="true">
-                  <line x1="0" y1="10" x2="52" y2="10" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3 3" />
-                  <path d="M48 5L56 10L48 15" stroke="currentColor" strokeWidth="1.5" />
-                </svg>
-                <span className="mt-1 font-mono text-[10px]">MCP</span>
-              </div>
-
-              {/* Center: Hostline Local Agent */}
-              <div className="rounded-lg border border-line-strong bg-canvas p-4 sm:p-5 md:col-span-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-display text-sm font-semibold text-ink">
-                    {BRAND.name} Local Agent
-                  </span>
-                  <span className="font-mono text-[11px] text-accent">
-                    {BRAND.loopbackHost}:{BRAND.defaultPort}
-                  </span>
-                </div>
-                <div className="mt-4 space-y-2 border-t border-line pt-4 text-xs text-ink-muted">
-                  <div className="flex items-center justify-between gap-2">
-                    <span>Auth &amp; CSRF guard</span>
-                    <span className="font-mono text-[11px] text-ink">per-client</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span>Execution queues</span>
-                    <span className="font-mono text-[11px] text-ink">isolated</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span>Path allowlist resolver</span>
-                    <span className="font-mono text-[11px] text-ink">canonical</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span>Audit trail</span>
-                    <span className="font-mono text-[11px] text-ink">append-only</span>
-                  </div>
-                </div>
-                <div className="mt-4 border-t border-line pt-3 text-[11px] text-ink-subtle">
-                  Managed via local Chrome UI · Tunnel disabled by default
-                </div>
-              </div>
-
-              {/* Connector 2 */}
-              <div className="flex flex-col items-center justify-center py-1 text-ink-subtle md:col-span-1 md:py-0">
-                <ArrowDown className="h-4 w-4 md:hidden" strokeWidth={1.5} />
-                <svg viewBox="0 0 60 20" className="hidden w-full md:block" fill="none" aria-hidden="true">
-                  <line x1="0" y1="10" x2="52" y2="10" stroke="currentColor" strokeWidth="1.5" />
-                  <path d="M48 5L56 10L48 15" stroke="currentColor" strokeWidth="1.5" />
-                </svg>
-                <span className="mt-1 font-mono text-[10px]">policy</span>
-              </div>
-
-              {/* Windows Resources */}
-              <div className="space-y-2 md:col-span-3 md:space-y-2.5">
-                <p className="text-xs font-medium text-ink-subtle">Windows resources</p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-1 md:gap-2.5">
-                  {[
-                    { label: 'Allowlisted folders', meta: 'D:\\Projects' },
-                    { label: 'Shell sessions', meta: 'pwsh / cmd' },
-                    { label: 'Process manager', meta: 'PID scoped' },
-                    { label: 'Storage metadata', meta: 'NTFS / ReFS' },
-                  ].map((r) => (
-                    <div
-                      key={r.label}
-                      className="flex items-center justify-between rounded-md border border-line bg-canvas px-3 py-2.5"
-                    >
-                      <span className="truncate text-xs font-medium text-ink">{r.label}</span>
-                      <span className="ml-2 shrink-0 font-mono text-[10px] text-ink-subtle">{r.meta}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Capabilities Grid */}
-      <section className="border-b border-line py-14 sm:py-20">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-            <div className="max-w-xl">
-              <h2 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
-                Built for daily engineering work on Windows
-              </h2>
-              <p className="mt-2.5 text-sm text-ink-muted sm:text-base">
-                Every subsystem is modeled directly in typed protocol contracts so operators can
-                inspect queues, permissions, and process ownership without guesswork.
-              </p>
-            </div>
             <Link
               to="/docs/architecture"
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline whitespace-nowrap shrink-0"
+              className="hl-link-glide shrink-0 text-sm font-medium text-ink-muted hover:text-ink"
             >
-              <span>Read architecture spec</span>
+              <span>Read architecture</span>
               <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
             </Link>
           </div>
 
-          <div className="mt-8 grid gap-px overflow-hidden rounded-lg border border-line bg-line sm:mt-10 md:grid-cols-2">
-            {CAPABILITIES.map(({ index, title, description, icon: Icon }) => (
-              <div key={title} className="bg-canvas p-5 sm:p-7">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-medium text-ink-subtle">{index}</span>
-                  <Icon className="h-4 w-4 text-ink-muted" strokeWidth={1.75} />
+          <div
+            data-gsap="stagger-group"
+            className="mt-9 grid grid-cols-1 gap-x-14 gap-y-8 md:grid-cols-2 md:gap-y-11 lg:mt-14"
+          >
+            {CAPABILITIES.map(({ icon: Icon, title, body }) => (
+              <div key={title} data-gsap="stagger-item" className="group flex items-start gap-4">
+                <Icon
+                  className="mt-0.5 h-5 w-5 shrink-0 text-[#2563eb] transition-transform duration-150 group-hover:scale-110 dark:text-[#60a5fa]"
+                  strokeWidth={1.75}
+                />
+                <div>
+                  <h3 className="font-display text-base font-medium text-ink sm:text-lg">{title}</h3>
+                  <p className="mt-1.5 max-w-md text-sm leading-relaxed text-ink-muted">{body}</p>
                 </div>
-                <h3 className="mt-4 font-display text-base font-semibold tracking-tight text-ink sm:mt-5 sm:text-lg">
-                  {title}
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-ink-muted">{description}</p>
               </div>
             ))}
           </div>
 
-          {/* Supported workstation tools bar */}
-          <div className="mt-8 flex flex-col gap-4 border-t border-line pt-6 sm:mt-10 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-            <span className="text-xs font-medium text-ink-subtle">
-              Native environment integration
-            </span>
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-3 text-xs text-ink-muted sm:gap-x-6">
-              {WORKSTATION_TOOLS.map((tool) => (
-                <span key={tool.name} className="inline-flex items-center gap-2 whitespace-nowrap">
-                  <ServiceIcon name={tool.icon} size={16} />
-                  <span>{tool.name}</span>
-                </span>
-              ))}
-            </div>
+          {/* Frameless Windows Toolchain Row */}
+          <div
+            data-gsap="reveal"
+            className="mt-12 flex flex-wrap items-center gap-x-6 gap-y-3.5 border-t border-line pt-7 text-xs font-medium text-ink-muted sm:mt-14 sm:gap-x-8 sm:pt-8 sm:text-sm"
+          >
+            {WORKSTATION_TOOLS.map((tool) => (
+              <span
+                key={tool.name}
+                className="hl-hover-lift inline-flex items-center gap-2 whitespace-nowrap hover:text-ink"
+              >
+                <ServiceIcon name={tool.icon} size={17} />
+                <span>{tool.name}</span>
+              </span>
+            ))}
           </div>
         </div>
       </section>
 
-      {/* Dashboard Preview Callout + Hardware Asset */}
-      <section className="border-b border-line bg-surface py-14 sm:py-20">
-        <div className="mx-auto grid max-w-6xl items-stretch gap-8 px-4 sm:gap-10 sm:px-6 lg:grid-cols-12">
-          <div className="flex flex-col justify-center lg:col-span-5">
-            <p className="text-xs font-medium text-ink-subtle">Interactive console</p>
-            <h2 className="mt-3 font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
-              Inspect all 15 dashboard views before installing
+      {/* 3. Interactive HTML Console Preview */}
+      <section className="py-12 sm:py-20 lg:py-24">
+        <div className="hl-shell grid items-center gap-8 sm:gap-10 lg:grid-cols-12 lg:gap-12">
+          <div data-gsap="reveal" className="flex flex-col justify-center lg:col-span-5">
+            <h2 className="font-display text-2xl font-medium tracking-[-0.025em] text-ink sm:text-4xl">
+              Try the browser console before installing.
             </h2>
-            <p className="mt-3 text-sm leading-relaxed text-ink-muted">
-              The isolated sample preview mirrors the locally hosted Chrome dashboard using
-              realistic fixture data. Test offline handling, reconnection, terminal sessions,
-              process inspection, and per-client permission rules without touching your machine.
+            <p className="mt-3.5 text-sm leading-relaxed text-ink-muted sm:mt-4 sm:text-base">
+              Explore folder rules, client configs, and approval prompts inside the offline sample
+              workspace with zero changes to your PC.
             </p>
-            <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4">
+            <div
+              className={`mt-6 flex gap-3 sm:mt-7 ${
+                viewport.buttonLayout === 'stack'
+                  ? 'flex-col'
+                  : 'flex-row flex-wrap items-center'
+              }`}
+            >
               <Link
                 to="/html-dev"
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md bg-ink px-4 py-2.5 text-xs font-medium text-canvas transition-opacity hover:opacity-90 whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
+                className={`hl-btn-primary ${
+                  viewport.buttonLayout === 'stack' ? 'w-full' : 'w-auto'
+                }`}
               >
-                <span>Open sample preview</span>
-                <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>Open full preview</span>
+                <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
               </Link>
               <Link
-                to="/docs/api"
-                className="inline-flex min-h-[36px] items-center justify-center text-xs font-medium text-ink-muted underline-offset-4 hover:text-ink hover:underline sm:min-h-0 sm:justify-start"
+                to="/live"
+                className={`hl-btn-secondary ${
+                  viewport.buttonLayout === 'stack' ? 'w-full' : 'w-auto'
+                }`}
               >
-                View API contracts
+                <span>Connect live agent</span>
               </Link>
             </div>
           </div>
 
-          <div className="lg:col-span-7">
-            <div className="h-full overflow-hidden rounded-lg border border-line bg-canvas">
-              <img
-                src={BRAND.assets.socialPreview}
-                alt="Precision anodized modular connector hardware representing Hostline local-first routing"
-                referrerPolicy="no-referrer"
-                className="h-48 w-full object-cover sm:h-64"
-              />
-              <div className="grid grid-cols-3 divide-x divide-line border-t border-line">
-                <div className="px-3 py-3.5 sm:px-4 sm:py-4">
-                  <p className="font-mono text-base font-semibold text-ink tabular-nums sm:text-lg">15</p>
-                  <p className="text-[11px] text-ink-muted sm:text-xs">Console sections</p>
-                </div>
-                <div className="px-3 py-3.5 sm:px-4 sm:py-4">
-                  <p className="font-mono text-base font-semibold text-ink tabular-nums sm:text-lg">4</p>
-                  <p className="text-[11px] text-ink-muted sm:text-xs">Sample AI clients</p>
-                </div>
-                <div className="px-3 py-3.5 sm:px-4 sm:py-4">
-                  <p className="font-mono text-base font-semibold text-ink tabular-nums sm:text-lg">0</p>
-                  <p className="text-[11px] text-ink-muted sm:text-xs">Host calls</p>
-                </div>
-              </div>
-            </div>
+          <div data-gsap="reveal" className="lg:col-span-7">
+            <ConsoleMiniPreview />
           </div>
         </div>
       </section>
 
-      {/* Local-first Security & Configuration Example */}
-      <section className="border-b border-line py-14 sm:py-20">
-        <div className="mx-auto grid max-w-6xl gap-8 px-4 sm:gap-12 sm:px-6 lg:grid-cols-12">
-          <div className="lg:col-span-6">
-            <h2 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
-              Security as architecture, not an afterthought
+      {/* 4. Private Defaults & Spec Rows */}
+      <section className="py-12 sm:py-20 lg:py-24">
+        <div className="hl-shell grid gap-10 sm:gap-12 lg:grid-cols-12">
+          <div data-gsap="reveal" className="lg:col-span-5">
+            <h2 className="font-display text-2xl font-medium tracking-[-0.025em] text-ink sm:text-4xl">
+              Private defaults on Windows.
             </h2>
-            <p className="mt-3 text-sm leading-relaxed text-ink-muted">
-              Sensitive credentials are sealed via Windows DPAPI, mutations require origin and CSRF
-              verification, and remote tunneling ships disabled.
-            </p>
-            <div className="mt-7 space-y-5 sm:mt-8">
+            <div className="mt-7 space-y-5 sm:mt-8 sm:space-y-6">
               {[
                 {
                   icon: Lock,
-                  title: 'Strict loopback listener',
-                  body: `Binds to ${BRAND.loopbackHost}:${BRAND.defaultPort} with exact Origin checks and CSRF tokens on state changes.`,
+                  title: 'Loopback-only listener',
+                  body: `Runs exclusively on ${BRAND.loopbackHost}:${BRAND.defaultPort} with no cloud account or tracking.`,
                 },
                 {
                   icon: KeyRound,
-                  title: 'Scoped revocable credentials',
-                  body: 'Each client receives its own token and allowed tool categories. Revoking one client never disrupts others.',
+                  title: 'One-click key revocation',
+                  body: 'Pause or rotate any individual client token without disturbing other AI apps.',
                 },
               ].map(({ icon: Icon, title, body }) => (
                 <div key={title} className="flex items-start gap-3.5">
-                  <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-ink">
-                    <Icon className="h-4 w-4" strokeWidth={1.75} />
-                  </span>
+                  <Icon className="mt-0.5 h-5 w-5 shrink-0 text-[#2563eb] dark:text-[#60a5fa]" strokeWidth={1.75} />
                   <div>
-                    <h3 className="font-display text-sm font-semibold text-ink">{title}</h3>
+                    <h3 className="font-display text-sm font-medium text-ink sm:text-base">{title}</h3>
                     <p className="mt-1 text-sm leading-relaxed text-ink-muted">{body}</p>
                   </div>
                 </div>
@@ -425,67 +308,95 @@ export function LandingPage() {
             <div className="mt-7">
               <Link
                 to="/docs/security"
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline"
+                className="hl-link-glide text-sm font-medium text-ink-muted hover:text-ink"
               >
-                <span>Read full security model</span>
+                <span>Security documentation</span>
                 <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
               </Link>
             </div>
           </div>
 
-          <div className="min-w-0 lg:col-span-6">
-            <CodeBlock
-              label="agent.json — default policy"
-              language="json"
-              code={`{
-  "bindHost": "${BRAND.loopbackHost}",
-  "port": ${BRAND.defaultPort},
-  "requireOriginMatch": true,
-  "requireCsrfHeader": true,
-  "remoteTunnel": {
-    "enabled": false
-  },
-  "execution": {
-    "confirmOnDelete": true,
-    "confirmOnProcessTerminate": true,
-    "defaultTimeoutMs": 30000
-  },
-  "allowedRoots": []
-}`}
-            />
+          <div data-gsap="reveal" className="min-w-0 lg:col-span-7">
+            <dl className="divide-y divide-line border-t border-b border-line text-sm">
+              {PRIVACY_DEFAULTS.map((row) => (
+                <div
+                  key={row.label}
+                  className="flex flex-col gap-1 py-4 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <dt className="text-ink-muted">{row.label}</dt>
+                  <dd className="font-mono text-xs font-medium text-ink sm:text-sm">{row.value}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
         </div>
       </section>
 
-      {/* Installation Walkthrough */}
-      <section className="py-14 sm:py-20">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-            <div>
-              <h2 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
-                Transparent Windows setup
-              </h2>
-              <p className="mt-2 text-sm text-ink-muted">
-                Four explicit stages from download to local Chrome dashboard.
-              </p>
-            </div>
+      {/* 5. Four-Step Setup & Quiet Closing CTA */}
+      <section className="py-12 sm:py-20 lg:py-24">
+        <div className="hl-shell">
+          <div data-gsap="reveal" className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+            <h2 className="font-display text-2xl font-medium tracking-[-0.025em] text-ink sm:text-4xl">
+              Set up once in four steps.
+            </h2>
             <Link
               to="/download"
-              className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-transparent bg-ink px-4 py-2 text-xs font-medium text-canvas shadow-sm transition-all duration-150 hover:opacity-90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto dark:border-line-strong dark:bg-surface-subtle dark:text-ink dark:hover:bg-[#232730]"
+              className={`hl-btn-download ${
+                viewport.buttonLayout === 'stack' ? 'w-full' : 'w-auto'
+              }`}
             >
-              <ServiceIcon name="windows" size={14} />
-              <span>Get {BRAND.installerFilename}</span>
+              <WindowsMark size={14} />
+              <span>Download Setup</span>
             </Link>
           </div>
 
-          <div className="mt-8 grid grid-cols-1 gap-6 sm:mt-10 sm:grid-cols-2 lg:grid-cols-4">
+          <div
+            data-gsap="stagger-group"
+            className="mt-12 grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-4"
+          >
             {INSTALL_STEPS.map((step) => (
-              <div key={step.num} className="border-t border-line-strong pt-4 sm:pt-5">
-                <span className="font-mono text-xs text-ink-subtle">Step {step.num}</span>
-                <h3 className="mt-2 font-display text-sm font-semibold text-ink">{step.title}</h3>
-                <p className="mt-2 text-xs leading-relaxed text-ink-muted">{step.body}</p>
+              <div key={step.num} data-gsap="stagger-item" className="border-t border-line pt-5">
+                <span className="font-mono text-xs text-ink-subtle tabular-nums">{step.num}.</span>
+                <h3 className="mt-2 font-display text-base font-medium text-ink">{step.title}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-ink-muted">{step.body}</p>
               </div>
             ))}
+          </div>
+
+          <div
+            data-gsap="reveal"
+            className="mt-16 flex flex-col items-start justify-between gap-6 border-t border-line pt-10 sm:flex-row sm:items-center"
+          >
+            <div>
+              <h3 className="font-display text-lg font-medium text-ink">
+                Open source and built to run locally.
+              </h3>
+              <p className="mt-1 text-sm text-ink-muted">
+                Inspect every line on GitHub or support ongoing Windows releases.
+              </p>
+            </div>
+            <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-5">
+              <a
+                href={BRAND.repositoryUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="hl-hover-lift inline-flex min-h-[40px] items-center gap-2 text-sm font-medium text-ink-muted hover:text-ink"
+              >
+                <ServiceIcon name="github" size={18} />
+                <span>View on GitHub</span>
+              </a>
+              <a
+                href={BRAND.supportUrl}
+                target="_blank"
+                rel="noreferrer"
+                className={`hl-btn-secondary ${
+                  viewport.buttonLayout === 'stack' ? 'w-full' : 'w-auto'
+                }`}
+              >
+                <ServiceIcon name="buymeacoffee" size={16} />
+                <span>Buy me a coffee</span>
+              </a>
+            </div>
           </div>
         </div>
       </section>

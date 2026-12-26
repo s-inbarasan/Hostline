@@ -11,6 +11,7 @@ export const BRAND = {
   domain: 'hostline.vercel.app',
   securityUrl: 'https://github.com/s-inbarasan/Hostline/security/advisories',
   repositoryUrl: 'https://github.com/s-inbarasan/Hostline',
+  supportUrl: 'https://buymeacoffee.com/inbarasan',
   tagline: 'Local-first Windows orchestration for AI clients.',
   summary:
     'Connect ChatGPT, Claude, Codex, Gemini, and compatible MCP clients to a Windows workstation through an authenticated, loopback-only local agent.',

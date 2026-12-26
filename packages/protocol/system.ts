@@ -20,6 +20,11 @@ export interface SystemSnapshot {
   agentVersion: string;
   detectedRuntimes: DetectedRuntime[];
   collectedAt: string;
+  activeRequests?: number;
+  queuedRequests?: number;
+  maxConcurrentRequests?: number;
+  maxQueuedRequests?: number;
+  sleepTimeoutMinutes?: number | null;
 }
 
 export interface DetectedRuntime {

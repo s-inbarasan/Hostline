@@ -7,8 +7,10 @@
  */
 
 import type {
+  AgentConfigSnapshot,
   AgentEvent,
   AgentLogEntry,
+  AllowlistedRoot,
   ApprovalDecision,
   ApprovalRequest,
   AuditEntry,
@@ -23,15 +25,20 @@ import type {
   McpResourceDescriptor,
   McpServerIdentity,
   McpToolDefinition,
+  NetworkStatus,
   OpenLocationRequest,
   OpenLocationResult,
   ProcessEntry,
   ResultEnvelope,
+  RootConfigInput,
+  RootConfigPatch,
   SecurityPolicy,
+  SecurityPolicyPatch,
   StorageVolume,
   SystemSnapshot,
   TerminalSession,
   ToolCallRecord,
+  TunnelConfigPatch,
 } from '../protocol';
 
 export interface HostlineAgentConfig {
@@ -168,6 +175,38 @@ export class HostlineAgentClient {
     return this.request<ProcessEntry[]>('/api/v1/processes');
   }
 
+  terminateProcess(pid: number) {
+    return this.request<{ pid: number; terminated: boolean }>(`/api/v1/processes/${pid}/terminate`, {
+      method: 'POST',
+    });
+  }
+
+  listRoots() {
+    return this.request<AllowlistedRoot[]>('/api/v1/roots');
+  }
+
+  addRoot(input: RootConfigInput) {
+    return this.request<AllowlistedRoot>('/api/v1/roots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateRoot(rootId: string, patch: RootConfigPatch) {
+    return this.request<AllowlistedRoot>(`/api/v1/roots/${encodeURIComponent(rootId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  }
+
+  removeRoot(rootId: string) {
+    return this.request<{ removed: boolean; rootId: string }>(`/api/v1/roots/${encodeURIComponent(rootId)}`, {
+      method: 'DELETE',
+    });
+  }
+
   listClients() {
     return this.request<ClientConnection[]>('/api/v1/mcp/clients');
   }
@@ -257,6 +296,52 @@ export class HostlineAgentClient {
 
   getSecurityPolicy() {
     return this.request<SecurityPolicy>('/api/v1/security/policy');
+  }
+
+  updateSecurityPolicy(patch: SecurityPolicyPatch) {
+    return this.request<SecurityPolicy>('/api/v1/security/policy', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  }
+
+  getNetworkStatus() {
+    return this.request<NetworkStatus>('/api/v1/network');
+  }
+
+  updateTunnelConfig(patch: TunnelConfigPatch) {
+    return this.request<NetworkStatus>('/api/v1/network/tunnel', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  }
+
+  startTunnel(options?: { provider?: NetworkStatus['tunnelProvider']; customTunnelUrl?: string | null }) {
+    return this.request<NetworkStatus>('/api/v1/network/tunnel/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options ?? {}),
+    });
+  }
+
+  stopTunnel() {
+    return this.request<NetworkStatus>('/api/v1/network/tunnel/stop', {
+      method: 'POST',
+    });
+  }
+
+  getConfig() {
+    return this.request<AgentConfigSnapshot>('/api/v1/config');
+  }
+
+  saveConfig(config: Partial<AgentConfigSnapshot>) {
+    return this.request<AgentConfigSnapshot>('/api/v1/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
   }
 
   listAudit(limit = 100) {

@@ -18,7 +18,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
         onClick={cycleTheme}
         aria-label={`Theme: ${preference}. Switch theme`}
         title={`Theme: ${preference}`}
-        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink-muted transition-colors hover:border-line-strong hover:text-ink md:h-8 md:w-8"
+        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-canvas text-ink-muted transition-all duration-150 hover:border-line-strong hover:bg-surface hover:text-ink active:scale-[0.96] md:h-8 md:w-8"
       >
         <Icon className="h-4 w-4" strokeWidth={1.75} />
       </button>
@@ -29,7 +29,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
     <div
       role="radiogroup"
       aria-label="Color theme"
-      className="inline-flex items-center gap-0.5 rounded-md border border-line bg-surface p-0.5"
+      className="inline-flex items-center gap-0.5 rounded-lg border border-line bg-surface p-0.5"
     >
       {OPTIONS.map(({ value, label, icon: Icon }) => {
         const active = preference === value;
@@ -40,7 +40,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
             role="radio"
             aria-checked={active}
             onClick={() => setPreference(value)}
-            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
               active
                 ? 'bg-canvas text-ink shadow-xs'
                 : 'text-ink-muted hover:text-ink'

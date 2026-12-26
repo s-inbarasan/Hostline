@@ -28,10 +28,23 @@ export default defineConfig(() => {
         },
       },
     ],
-    // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
-    // with HMR disabled cannot split React across mismatched .vite/deps hashes.
+    // Pre-bundle runtime libraries at boot so lazy discovery with HMR disabled
+    // cannot split modules or trigger 504 Outdated Optimize Dep reload errors.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react-router-dom',
+        'lucide-react',
+        'gsap',
+        'gsap/ScrollTrigger',
+        'recharts',
+        'three',
+        'three/addons/controls/OrbitControls.js',
+        'three/addons/geometries/RoundedBoxGeometry.js',
+        'three/addons/environments/RoomEnvironment.js',
+      ],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

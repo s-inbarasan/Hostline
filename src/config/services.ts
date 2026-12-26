@@ -152,4 +152,26 @@ export const SERVICE_ICONS: Record<string, ServiceIconMeta> = {
     lightUrl: `${CDN_BASE}/cursor.svg`,
     darkUrl: `${CDN_BASE}/cursor-light.svg`,
   },
+  github: {
+    slug: 'github',
+    label: 'GitHub',
+    monogram: 'GH',
+    accentBg: '#181717',
+    lightUrl: `${CDN_BASE}/github.svg`,
+    darkUrl: `${CDN_BASE}/github-light.svg`,
+    fallbackUrls: [`${CDN_BASE}/github-dark.svg`, `${CDN_BASE}/github.svg`],
+  },
+  buymeacoffee: {
+    slug: 'buy-me-a-coffee',
+    label: 'Buy Me a Coffee',
+    monogram: 'BM',
+    accentBg: '#FFDD00',
+    lightUrl: 'https://cdn.jsdelivr.net/gh/selfhst/icons/svg/buy-me-a-coffee.svg',
+    darkUrl: 'https://cdn.jsdelivr.net/gh/selfhst/icons/svg/buy-me-a-coffee-light.svg',
+    fallbackUrls: [
+      'https://cdn.jsdelivr.net/gh/selfhst/icons/svg/buy-me-a-coffee.svg',
+      'https://cdn.jsdelivr.net/gh/selfhst/icons/svg/buy-me-a-coffee-dark.svg',
+      'https://cdn.jsdelivr.net/gh/selfhst/icons/png/buy-me-a-coffee.png',
+    ],
+  },
 };

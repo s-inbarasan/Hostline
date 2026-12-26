@@ -46,6 +46,11 @@ export const PREVIEW_SYSTEM: SystemSnapshot = {
   elevationState: 'standard',
   agentVersion: BRAND.version,
   collectedAt: secsAgo(4),
+  activeRequests: 1,
+  queuedRequests: 0,
+  maxConcurrentRequests: 24,
+  maxQueuedRequests: 240,
+  sleepTimeoutMinutes: 15,
   detectedRuntimes: [
     { id: 'pwsh', name: 'PowerShell 7', version: '7.4.6', executablePath: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', available: true, optional: false },
     { id: 'nodejs', name: 'Node.js', version: '22.12.0', executablePath: 'C:\\Program Files\\nodejs\\node.exe', available: true, optional: false },
@@ -414,9 +419,17 @@ export const PREVIEW_SECURITY_POLICY: SecurityPolicy = {
     'bcdedit',
     'Invoke-Expression (Invoke-WebRequest',
   ],
+  confirmOnWrite: true,
   confirmOnDelete: true,
+  confirmOnExec: true,
   confirmOnProcessTerminate: true,
   confirmOnOutsideCwd: true,
+  allowScriptHosts: false,
+  allowedExecutables: [
+    'C:\\Program Files\\nodejs\\node.exe',
+    'C:\\Program Files\\Git\\cmd\\git.exe',
+  ],
+  maxOutputBytes: 65536,
 };
 
 export const PREVIEW_NETWORK: NetworkStatus = {
@@ -429,6 +442,13 @@ export const PREVIEW_NETWORK: NetworkStatus = {
   tunnelEnabled: false,
   tunnelProvider: 'none',
   tunnelEndpoint: null,
+  tunnelStatus: 'disabled',
+  tunnelBinaryAvailable: true,
+  tunnelBinaryPath: 'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe',
+  tunnelLastError: null,
+  tunnelStartedAt: null,
+  customTunnelUrl: null,
+  webAiOrigins: ['https://chatgpt.com', 'https://claude.ai', 'https://gemini.google.com', 'https://aistudio.google.com'],
   lastHealthCheckMs: 4,
   bytesInLastMin: 148290,
   bytesOutLastMin: 412840,

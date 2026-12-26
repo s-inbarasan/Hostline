@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blue Core Mechanical Cube Processor</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #07090e;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      outline: none;
+      cursor: grab;
+    }
+    canvas:active {
+      cursor: grabbing;
+    }
+    #webgl-fallback {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: #07090e;
+      color: #93c5fd;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+    }
+  </style>
+
+  <!-- Reliable ES Module Import Map for Three.js r160 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="webgl-fallback">
+    <div>
+      <p style="font-size:15px;font-weight:600;margin-bottom:6px;">WebGL Preview Unavailable</p>
+      <p style="font-size:12px;opacity:0.75;">Please enable hardware acceleration or use a modern WebGL-capable browser.</p>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+    try {
+      // -----------------------------------------------------------------------
+      // 1. SCENE, CAMERA & RENDERER SETUP (Clean #07090e Void Backdrop)
+      // -----------------------------------------------------------------------
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x07090e);
+
+      // Isometric hero camera angle looking directly at the glowing Y-corner
+      const camera = new THREE.PerspectiveCamera(
+        34,
+        window.innerWidth / window.innerHeight,
+        0.1,
+        120
+      );
+      camera.position.set(5.8, 4.9, 5.8);
+
+      const renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance'
+      });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.18;
+      document.body.appendChild(renderer.domElement);
+
+      // Studio IBL reflections via RoomEnvironment so dark metals & bevels pop
+      const pmremGenerator = new THREE.PMREMGenerator(renderer);
+      const envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environment = envTexture;
+
+      // Smooth OrbitControls (pan disabled, comfortable zoom bounds)
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.055;
+      controls.enablePan = false;
+      controls.target.set(0, 0, 0);
+      controls.minDistance = 3.1;
+      controls.maxDistance = 16.5;
+      controls.maxPolarAngle = Math.PI * 0.92;
+      controls.update();
+
+      // -----------------------------------------------------------------------
+      // 2. POST-PROCESSING (Delicate UnrealBloomPass — no HalfFloat/MSAA issues)
+      // -----------------------------------------------------------------------
+      const composer = new EffectComposer(renderer);
+      composer.addPass(new RenderPass(scene, camera));
+
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(window.innerWidth, window.innerHeight),
+        0.52, // strength: crisp glow on Y-corner & optical pulses
+        0.38, // radius
+        0.84  // threshold: keeps dark graphite armor sharp and clean
+      );
+      composer.addPass(bloomPass);
+      composer.addPass(new OutputPass());
+
+      // -----------------------------------------------------------------------
+      // 3. PBR MATERIALS (Anodized Graphite + Luminous Electric/Sapphire Blue)
+      // -----------------------------------------------------------------------
+      function createBrushedRoughnessMap() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#7c7c7c';
+        ctx.fillRect(0, 0, 256, 256);
+        for (let i = 0; i < 700; i++) {
+          const v = 95 + Math.floor(Math.random() * 70);
+          ctx.fillStyle = `rgb(${v},${v},${v})`;
+          ctx.fillRect(0, Math.random() * 256, 256, 1 + Math.random() * 1.1);
+        }
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        return tex;
+      }
+
+      const brushedMap = createBrushedRoughnessMap();
+
+      const matArmorDeep = new THREE.MeshStandardMaterial({
+        color: 0x141820,
+        metalness: 0.90,
+        roughness: 0.42
+      });
+
+      const matArmorDark = new THREE.MeshStandardMaterial({
+        color: 0x1b202b,
+        metalness: 0.86,
+        roughness: 0.34,
+        roughnessMap: brushedMap
+      });
+
+      const matArmorMid = new THREE.MeshStandardMaterial({
+        color: 0x222834,
+        metalness: 0.84,
+        roughness: 0.28,
+        roughnessMap: brushedMap
+      });
+
+      // Anodized sapphire/cobalt blue accent blocks (replacing copper)
+      const matSapphireBlock = new THREE.MeshStandardMaterial({
+        color: 0x2563eb,
+        metalness: 0.92,
+        roughness: 0.20,
+        roughnessMap: brushedMap,
+        emissive: 0x0d2d7a,
+        emissiveIntensity: 0.28
+      });
+
+      const matCobaltTrim = new THREE.MeshStandardMaterial({
+        color: 0x3b82f6,
+        metalness: 0.94,
+        roughness: 0.16,
+        emissive: 0x1d4ed8,
+        emissiveIntensity: 0.36
+      });
+
+      const matHeatsinkBlue = new THREE.MeshStandardMaterial({
+        color: 0x1d4ed8,
+        metalness: 0.92,
+        roughness: 0.24,
+        emissive: 0x0f2d7a,
+        emissiveIntensity: 0.26
+      });
+
+      // Glowing electric-blue Y-corner bezel
+      const matGlowBezel = new THREE.MeshStandardMaterial({
+        color: 0x60a5fa,
+        emissive: 0x0ea5e9,
+        emissiveIntensity: 2.6,
+        metalness: 0.25,
+        roughness: 0.14
+      });
+
+      // Inner bright ice-blue/cyan core seam
+      const matGlowCore = new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 3.5,
+        metalness: 0.1,
+        roughness: 0.1
+      });
+
+      const matFastener = new THREE.MeshStandardMaterial({
+        color: 0x7c8ca3,
+        metalness: 0.96,
+        roughness: 0.18
+      });
+
+      // -----------------------------------------------------------------------
+      // 4. STUDIO LIGHTING RIG
+      // -----------------------------------------------------------------------
+      const ambientLight = new THREE.AmbientLight(0xdbeafe, 0.45);
+      scene.add(ambientLight);
+
+      const keyLight = new THREE.DirectionalLight(0xf8fafc, 2.5);
+      keyLight.position.set(5, 11, 4);
+      scene.add(keyLight);
+
+      const coolRimLeft = new THREE.DirectionalLight(0x93c5fd, 1.65);
+      coolRimLeft.position.set(-8, 5, -5);
+      scene.add(coolRimLeft);
+
+      const coolRimRight = new THREE.DirectionalLight(0x60a5fa, 1.35);
+      coolRimRight.position.set(6, -3, -8);
+      scene.add(coolRimRight);
+
+      const lowFillLight = new THREE.DirectionalLight(0x38bdf8, 0.85);
+      lowFillLight.position.set(6, -6, 6);
+      scene.add(lowFillLight);
+
+      // Pulsing electric-blue point light nestled at the Y-corner bezel
+      const cornerLight = new THREE.PointLight(0x38bdf8, 4.8, 7.5, 2.0);
+      cornerLight.position.set(1.22, 1.08, 1.22);
+      scene.add(cornerLight);
+
+      // Subtle side port fill lights
+      [[1.3, 0, 0], [-1.3, 0, 0], [0, 0, 1.3], [0, 0, -1.3]].forEach(([x, y, z]) => {
+        const pl = new THREE.PointLight(0x2563eb, 1.0, 3.4, 2.0);
+        pl.position.set(x, y, z);
+        scene.add(pl);
+      });
+
+      // -----------------------------------------------------------------------
+      // 5. HERO MECHANICAL CUBE PROCESSOR (Center Assembly)
+      // -----------------------------------------------------------------------
+      const rootGroup = new THREE.Group();
+      scene.add(rootGroup);
+
+      const cubeGroup = new THREE.Group();
+      rootGroup.add(cubeGroup);
+
+      const breathingPlates = [];
+
+      function addPlate(w, h, d, x, y, z, material, radius = 0.03, breathAmp = 0) {
+        const mesh = new THREE.Mesh(
+          new RoundedBoxGeometry(w, h, d, 3, radius),
+          material
+        );
+        mesh.position.set(x, y, z);
+        cubeGroup.add(mesh);
+        if (breathAmp > 0) {
+          breathingPlates.push({
+            mesh,
+            baseY: y,
+            amp: breathAmp,
+            phase: Math.random() * Math.PI * 2
+          });
+        }
+        return mesh;
+      }
+
+      function addBolt(x, y, z) {
+        const bolt = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.022, 0.022, 0.03, 8),
+          matFastener
+        );
+        bolt.position.set(x, y, z);
+        cubeGroup.add(bolt);
+      }
+
+      // Inner structural chassis core
+      addPlate(1.94, 1.94, 1.94, 0, 0, 0, matArmorDeep, 0.04);
+
+      // -----------------------------------------------------------------------
+      // 5A. PROMINENT GLOWING ELECTRIC-BLUE Y-CORNER BEZEL (+X, +Y, +Z)
+      // -----------------------------------------------------------------------
+      const cornerGroup = new THREE.Group();
+      cubeGroup.add(cornerGroup);
+
+      const capSize = 0.56;
+      const capThick = 0.085;
+      const capOffset = 0.72;
+
+      // Top face glowing frame + matte center plate
+      const glowTop = new THREE.Mesh(new RoundedBoxGeometry(0.76, 0.14, 0.76, 3, 0.022), matGlowBezel);
+      glowTop.position.set(0.66, 0.96, 0.66);
+      cornerGroup.add(glowTop);
+
+      const capTop = new THREE.Mesh(new RoundedBoxGeometry(capSize, capThick, capSize, 3, 0.02), matArmorMid);
+      capTop.position.set(capOffset, 1.045, capOffset);
+      cornerGroup.add(capTop);
+
+      // Right-front (+X) glowing frame + matte center plate
+      const glowRight = new THREE.Mesh(new RoundedBoxGeometry(0.14, 0.76, 0.76, 3, 0.022), matGlowBezel);
+      glowRight.position.set(0.96, 0.66, 0.66);
+      cornerGroup.add(glowRight);
+
+      const capRight = new THREE.Mesh(new RoundedBoxGeometry(capThick, capSize, capSize, 3, 0.02), matArmorMid);
+      capRight.position.set(1.045, capOffset, capOffset);
+      cornerGroup.add(capRight);
+
+      // Left-front (+Z) glowing frame + matte center plate
+      const glowLeft = new THREE.Mesh(new RoundedBoxGeometry(0.76, 0.76, 0.14, 3, 0.022), matGlowBezel);
+      glowLeft.position.set(0.66, 0.66, 0.96);
+      cornerGroup.add(glowLeft);
+
+      const capLeft = new THREE.Mesh(new RoundedBoxGeometry(capSize, capSize, capThick, 3, 0.02), matArmorMid);
+      capLeft.position.set(capOffset, capOffset, 1.045);
+      cornerGroup.add(capLeft);
+
+      // Signature luminous Y-junction inner seam bars
+      const seamThick = 0.038;
+      const seamLen = 0.64;
+
+      const seamX = new THREE.Mesh(new RoundedBoxGeometry(seamLen, seamThick, seamThick, 2, 0.01), matGlowCore);
+      seamX.position.set(0.76, 1.022, 1.022);
+      cornerGroup.add(seamX);
+
+      const seamY = new THREE.Mesh(new RoundedBoxGeometry(seamThick, seamLen, seamThick, 2, 0.01), matGlowCore);
+      seamY.position.set(1.022, 0.76, 1.022);
+      cornerGroup.add(seamY);
+
+      const seamZ = new THREE.Mesh(new RoundedBoxGeometry(seamThick, seamThick, seamLen, 2, 0.01), matGlowCore);
+      seamZ.position.set(1.022, 1.022, 0.76);
+      cornerGroup.add(seamZ);
+
+      // Dark outer framing lip around Y-corner
+      addPlate(0.84, 0.09, 0.20, 0.64, 0.98, 0.26, matArmorDark, 0.018);
+      addPlate(0.20, 0.09, 0.84, 0.26, 0.98, 0.64, matArmorDark, 0.018);
+
+      // -----------------------------------------------------------------------
+      // 5B. TOP MODULAR PLATES, FASTENERS & SAPPHIRE-BLUE ACCENT BLOCKS
+      // -----------------------------------------------------------------------
+      // Back-left stepped plate with 4 corner fasteners
+      addPlate(0.82, 0.16, 0.62, -0.58, 1.02, -0.68, matArmorMid, 0.026, 0.008);
+      addBolt(-0.88, 1.105, -0.89);
+      addBolt(-0.28, 1.105, -0.89);
+      addBolt(-0.88, 1.105, -0.46);
+      addBolt(-0.28, 1.105, -0.46);
+
+      // Back-right large raised armor plate with 4 corner fasteners
+      addPlate(0.84, 0.20, 0.72, 0.44, 1.04, -0.64, matArmorMid, 0.028, 0.010);
+      addBolt(0.12, 1.145, -0.91);
+      addBolt(0.76, 1.145, -0.91);
+      addBolt(0.12, 1.145, -0.37);
+      addBolt(0.76, 1.145, -0.37);
+
+      // Sapphire & cobalt blue metallic trim blocks (replacing copper)
+      addPlate(0.68, 0.15, 0.28, -0.64, 1.01, 0.64, matSapphireBlock, 0.022, 0.007);
+      addPlate(0.28, 0.15, 0.68, 0.64, 1.01, -0.14, matSapphireBlock, 0.022, 0.007);
+      addPlate(0.54, 0.12, 0.18, -0.12, 0.995, -0.22, matCobaltTrim, 0.018);
+
+      // Interlocking dark stepped ribs
+      addPlate(0.32, 0.14, 0.76, -0.12, 1.005, 0.56, matArmorDark, 0.022);
+      addPlate(0.76, 0.14, 0.30, -0.58, 1.005, -0.16, matArmorDark, 0.022);
+      addPlate(0.26, 0.16, 0.32, -0.68, 1.02, 0.24, matArmorMid, 0.02);
+
+      // Top blue cooling louvers
+      for (let i = 0; i < 11; i++) {
+        const fin = new THREE.Mesh(
+          new THREE.BoxGeometry(0.022, 0.10, 0.44),
+          matHeatsinkBlue
+        );
+        fin.position.set(-0.82 + i * 0.042, 0.99, 0.12);
+        cubeGroup.add(fin);
+      }
+
+      // -----------------------------------------------------------------------
+      // 5C. FOUR SIDE FACES (Ribs, Sapphire Heatsink Fins, Recessed Socket Ports)
+      // -----------------------------------------------------------------------
+      const portRimMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 1.05,
+        metalness: 0.9,
+        roughness: 0.18
+      });
+
+      [0, Math.PI / 2, Math.PI, -Math.PI / 2].forEach((rotY) => {
+        const faceGroup = new THREE.Group();
+        faceGroup.rotation.y = rotY;
+        cubeGroup.add(faceGroup);
+
+        // Upper and lower thick armor bands
+        const upperBand = new THREE.Mesh(new RoundedBoxGeometry(1.98, 0.28, 0.16, 3, 0.026), matArmorDark);
+        upperBand.position.set(0, 0.78, 0.96);
+        faceGroup.add(upperBand);
+
+        const lowerBand = new THREE.Mesh(new RoundedBoxGeometry(1.98, 0.30, 0.18, 3, 0.028), matArmorDark);
+        lowerBand.position.set(0, -0.78, 0.96);
+        faceGroup.add(lowerBand);
+
+        // Corner foot armor block
+        const footBlock = new THREE.Mesh(new RoundedBoxGeometry(0.56, 0.38, 0.22, 3, 0.026), matArmorMid);
+        footBlock.position.set(-0.74, -0.82, 0.98);
+        faceGroup.add(footBlock);
+
+        // Tightly spaced sapphire-blue anodized cooling fins flanking the socket
+        for (let i = 0; i < 14; i++) {
+          const yPos = -0.52 + i * 0.072;
+          const finLeft = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.032, 0.14), matHeatsinkBlue);
+          finLeft.position.set(-0.76, yPos, 0.93);
+          faceGroup.add(finLeft);
+
+          const finRight = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.032, 0.14), matHeatsinkBlue);
+          finRight.position.set(0.76, yPos, 0.93);
+          faceGroup.add(finRight);
+        }
+
+        // Vertical cobalt accent trim strips
+        const trimLeft = new THREE.Mesh(new RoundedBoxGeometry(0.08, 0.66, 0.16, 2, 0.014), matSapphireBlock);
+        trimLeft.position.set(-0.56, -0.10, 0.96);
+        faceGroup.add(trimLeft);
+
+        const trimRight = new THREE.Mesh(new RoundedBoxGeometry(0.08, 0.66, 0.16, 2, 0.014), matCobaltTrim);
+        trimRight.position.set(0.56, -0.10, 0.96);
+        faceGroup.add(trimRight);
+
+        // Prominent recessed square socket port housing
+        const portFrame = new THREE.Mesh(new RoundedBoxGeometry(0.84, 0.84, 0.16, 3, 0.025), matArmorMid);
+        portFrame.position.set(0, -0.02, 1.01);
+        faceGroup.add(portFrame);
+
+        const portRecess = new THREE.Mesh(new RoundedBoxGeometry(0.66, 0.66, 0.18, 2, 0.018), matArmorDeep);
+        portRecess.position.set(0, -0.02, 1.015);
+        faceGroup.add(portRecess);
+
+        const portRim = new THREE.Mesh(new RoundedBoxGeometry(0.72, 0.72, 0.04, 2, 0.012), portRimMat);
+        portRim.position.set(0, -0.02, 1.08);
+        faceGroup.add(portRim);
+      });
+
+      // -----------------------------------------------------------------------
+      // 6. FOUR RADIATING S-CURVE FIBER-OPTIC BUNDLES WITH BI-DIRECTIONAL PULSES
+      // -----------------------------------------------------------------------
+      const fiberUniformsList = [];
+
+      function createFiberMaterial(seed, speed, direction) {
+        const uniforms = {
+          uTime: { value: 0 },
+          uSeed: { value: seed },
+          uSpeed: { value: speed },
+          uDirection: { value: direction },
+          uBaseColor: { value: new THREE.Color(0x284369) },
+          uSheenColor: { value: new THREE.Color(0x60a5fa) },
+          uPulseColor: { value: new THREE.Color(0xe0f2fe) }
+        };
+        fiberUniformsList.push(uniforms);
+
+        return new THREE.ShaderMaterial({
+          uniforms,
+          transparent: true,
+          depthWrite: true,
+          vertexShader: `
+            varying vec2 vUv;
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            void main() {
+              vUv = uv;
+              vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+              vNormal = normalize(normalMatrix * normal);
+              vViewDir = normalize(-mvPosition.xyz);
+              gl_Position = projectionMatrix * mvPosition;
+            }
+          `,
+          fragmentShader: `
+            uniform float uTime;
+            uniform float uSeed;
+            uniform float uSpeed;
+            uniform float uDirection;
+            uniform vec3 uBaseColor;
+            uniform vec3 uSheenColor;
+            uniform vec3 uPulseColor;
+            varying vec2 vUv;
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+
+            void main() {
+              float fresnel = pow(1.0 - max(dot(vNormal, vViewDir), 0.0), 2.1);
+              vec3 color = mix(uBaseColor, uSheenColor, fresnel * 0.72);
+
+              float endFade = smoothstep(1.0, 0.76, vUv.x);
+
+              // Primary luminous cyan-white optical packet
+              float p1 = fract(vUv.x * 1.45 - uDirection * uTime * uSpeed + uSeed);
+              float pulse1 = smoothstep(0.0, 0.055, p1) * smoothstep(0.20, 0.055, p1);
+
+              // Secondary faster high-speed data packet
+              float p2 = fract(vUv.x * 2.2 - uDirection * uTime * (uSpeed * 1.42) + uSeed * 2.1);
+              float pulse2 = smoothstep(0.0, 0.028, p2) * smoothstep(0.10, 0.028, p2);
+
+              float energy = (pulse1 * 1.7 + pulse2 * 2.3) * endFade;
+              vec3 finalColor = color + uPulseColor * energy;
+
+              gl_FragColor = vec4(finalColor, mix(0.92, 1.0, clamp(energy, 0.0, 1.0)) * smoothstep(1.0, 0.82, vUv.x));
+            }
+          `
+        });
+      }
+
+      const bundleDirections = [
+        new THREE.Vector3(1, 0, 0),
+        new THREE.Vector3(-1, 0, 0),
+        new THREE.Vector3(0, 0, 1),
+        new THREE.Vector3(0, 0, -1)
+      ];
+
+      const STRANDS_PER_BUNDLE = 32;
+      const bundleGroup = new THREE.Group();
+      rootGroup.add(bundleGroup);
+
+      bundleDirections.forEach((dir, bIdx) => {
+        const localGroup = new THREE.Group();
+        localGroup.rotation.y = Math.atan2(dir.x, dir.z);
+        bundleGroup.add(localGroup);
+
+        for (let i = 0; i < STRANDS_PER_BUNDLE; i++) {
+          const t = (i / (STRANDS_PER_BUNDLE - 1)) * 2 - 1;
+          const row = (i % 5) - 2;
+          const startY = -0.02 + row * 0.062;
+          const startX = t * 0.23;
+
+          const fanWidth = 1.68;
+          const curve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(startX, startY, 0.98),
+            new THREE.Vector3(startX * 1.02, startY * 0.88, 2.02),
+            new THREE.Vector3(startX * 1.08, startY * 0.62 - 0.14, 2.95),
+            new THREE.Vector3(t * fanWidth * 0.68, -0.36 + row * 0.014, 4.18),
+            new THREE.Vector3(t * fanWidth, -0.52 + row * 0.01, 5.50),
+            new THREE.Vector3(t * (fanWidth + 0.35), -0.60, 7.6),
+            new THREE.Vector3(t * (fanWidth + 0.65), -0.64, 9.8)
+          ]);
+
+          const radius = i % 6 === 0 ? 0.0115 : 0.0085;
+          const geo = new THREE.TubeGeometry(curve, 60, radius, 6, false);
+
+          const speed = 0.22 + (i % 7) * 0.052;
+          const direction = (i + bIdx) % 3 === 0 ? -1.0 : 1.0;
+          const mat = createFiberMaterial(i * 0.37 + bIdx * 1.91, speed, direction);
+
+          localGroup.add(new THREE.Mesh(geo, mat));
+        }
+      });
+
+      // -----------------------------------------------------------------------
+      // 7. ANIMATION LOOP (Immediate Start — Never Delayed by window.onload)
+      // -----------------------------------------------------------------------
+      const clock = new THREE.Clock();
+
+      function animate() {
+        requestAnimationFrame(animate);
+        const elapsed = clock.getElapsedTime();
+
+        controls.update();
+
+        // Gentle levitation & micro-breathing motion on the processor core
+        rootGroup.position.y = Math.sin(elapsed * 1.15) * 0.045;
+
+        const pulse = Math.sin(elapsed * 2.15) * 0.5 + 0.5;
+        matGlowBezel.emissiveIntensity = 2.25 + pulse * 0.85;
+        matGlowCore.emissiveIntensity = 3.0 + pulse * 1.0;
+        matHeatsinkBlue.emissiveIntensity = 0.20 + pulse * 0.18;
+        cornerLight.intensity = 4.0 + pulse * 1.6;
+
+        for (let i = 0; i < breathingPlates.length; i++) {
+          const bp = breathingPlates[i];
+          bp.mesh.position.y = bp.baseY + Math.sin(elapsed * 1.5 + bp.phase) * bp.amp;
+        }
+
+        // Subtle harmonic sway on the outer fiber bundles
+        bundleGroup.rotation.z = Math.sin(elapsed * 0.65) * 0.006;
+
+        // Drive luminous cyan-white data pulses along every optical strand
+        for (let i = 0; i < fiberUniformsList.length; i++) {
+          fiberUniformsList[i].uTime.value = elapsed;
+        }
+
+        composer.render();
+      }
+
+      // Responsive Resize Handler
+      window.addEventListener('resize', () => {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+        composer.setSize(w, h);
+        bloomPass.resolution.set(w, h);
+      });
+
+      // Render first frame immediately
+      animate();
+    } catch (err) {
+      console.error('WebGL initialization failed:', err);
+      const fallback = document.getElementById('webgl-fallback');
+      if (fallback) fallback.style.display = 'flex';
+    }
+  </script>
+</body>
+</html>

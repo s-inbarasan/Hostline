@@ -239,6 +239,13 @@ export interface AuditEntry {
   requestId: string;
 }
 
+export type TunnelProvider =
+  | 'none'
+  | 'cloudflared-quick'
+  | 'cloudflare-named'
+  | 'custom-https'
+  | 'wireguard-peer';
+
 export interface NetworkStatus {
   loopbackHost: string;
   port: number;
@@ -247,11 +254,87 @@ export interface NetworkStatus {
   allowedOrigins: string[];
   activeSseSubscribers: number;
   tunnelEnabled: boolean;
-  tunnelProvider: 'none' | 'cloudflare-named' | 'wireguard-peer';
+  tunnelProvider: TunnelProvider;
   tunnelEndpoint: string | null;
+  tunnelStatus?: 'disabled' | 'starting' | 'connected' | 'error';
+  tunnelBinaryAvailable?: boolean;
+  tunnelBinaryPath?: string | null;
+  tunnelLastError?: string | null;
+  tunnelStartedAt?: string | null;
+  customTunnelUrl?: string | null;
+  webAiOrigins?: string[];
   lastHealthCheckMs: number;
   bytesInLastMin: number;
   bytesOutLastMin: number;
+}
+
+export interface RootConfigInput {
+  path: string;
+  label?: string;
+  access?: 'read-only' | 'read-write';
+  allowDelete?: boolean;
+  clientIds?: string[];
+}
+
+export interface RootConfigPatch {
+  label?: string;
+  access?: 'read-only' | 'read-write';
+  allowDelete?: boolean;
+  clientIds?: string[];
+}
+
+export interface SecurityPolicyPatch {
+  confirmOnWrite?: boolean;
+  confirmOnDelete?: boolean;
+  confirmOnExec?: boolean;
+  confirmOnProcessTerminate?: boolean;
+  confirmOnOutsideCwd?: boolean;
+  allowScriptHosts?: boolean;
+  allowedExecutables?: string[];
+  defaultCommandTimeoutMs?: number;
+  maxOutputBytes?: number;
+}
+
+export interface TunnelConfigPatch {
+  tunnelProvider?: TunnelProvider;
+  customTunnelUrl?: string | null;
+  allowedOrigins?: string[];
+  webAiOrigins?: string[];
+}
+
+export interface AgentConfigSnapshot {
+  version: string;
+  host: string;
+  port: number;
+  allowedOrigins: string[];
+  allowedRoots: string[];
+  roots?: Array<{
+    id: string;
+    path: string;
+    label: string;
+    access: 'read-only' | 'read-write';
+    allowDelete: boolean;
+    clientIds: string[];
+    addedAt: string;
+  }>;
+  allowedExecutables: string[];
+  blockedCommandPatterns: string[];
+  allowScriptHosts: boolean;
+  confirmOnWrite: boolean;
+  confirmOnDelete: boolean;
+  confirmOnExec: boolean;
+  confirmOnProcessTerminate: boolean;
+  confirmOnOutsideCwd: boolean;
+  maxRequestBodyBytes: number;
+  maxOutputBytes: number;
+  defaultCommandTimeoutMs: number;
+  maxConcurrentRequests?: number;
+  tunnel?: {
+    enabled: boolean;
+    provider: TunnelProvider;
+    customUrl: string | null;
+    webAiOrigins: string[];
+  };
 }
 
 export interface InstallerDiscoveryReport {

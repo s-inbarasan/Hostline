@@ -64,6 +64,8 @@ function parseArgs(argv) {
     approvalTimeoutMs: 60000,
     commandTimeoutMs: 15000,
     maxOutputBytes: 64 * 1024,
+    maxConcurrentRequests: 24,
+    maxQueuedRequests: 240,
     tokenTtlDays: 90,
     tokenFile: null,
     exportPlaintextCredentials: false,
@@ -87,6 +89,8 @@ function parseArgs(argv) {
       opts.commandTimeoutMs = Math.max(200, Math.min(120000, Number(argv[++i]) || 15000));
     } else if (arg === '--max-output-bytes' && argv[i + 1]) {
       opts.maxOutputBytes = Math.max(256, Math.min(1024 * 1024, Number(argv[++i]) || 64 * 1024));
+    } else if (arg === '--max-concurrent' && argv[i + 1]) {
+      opts.maxConcurrentRequests = Math.max(4, Math.min(128, Number(argv[++i]) || 24));
     } else if (arg === '--token-ttl-days' && argv[i + 1]) {
       opts.tokenTtlDays = Math.max(1, Math.min(365, Number(argv[++i]) || 90));
     } else if (arg === '--token-file' && argv[i + 1]) opts.tokenFile = path.resolve(argv[++i]);
@@ -108,6 +112,7 @@ Options:
   --approval-timeout-ms <ms>      Approval expiration timeout (default: 60000)
   --command-timeout-ms <ms>       Command execution timeout (default: 15000)
   --max-output-bytes <bytes>      Max combined stdout/stderr per exec (default: 65536)
+  --max-concurrent <count>        Max parallel heavy tasks (default: 24)
   --token-ttl-days <days>         Issued client token lifetime (default: 90)
   --token-file <path>             Explicit opt-in plaintext credentials export path (0600 / ACL)
   --export-plaintext-credentials  Explicit opt-in plaintext runtime-credentials.json in dataDir
@@ -122,9 +127,6 @@ Options:
   }
   if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) {
     throw new Error(`Invalid port "${opts.port}".`);
-  }
-  if (opts.allowRoots.length === 0) {
-    opts.allowRoots.push(path.join(os.homedir(), 'HostlineWorkspace'));
   }
   return opts;
 }
@@ -143,7 +145,22 @@ if (fs.existsSync(agentJsonFile)) {
   }
 }
 
+const cliRootsExplicit = config.allowRoots.length > 0;
+if (!cliRootsExplicit) {
+  const savedRoots = Array.isArray(fileConfig?.roots)
+    ? fileConfig.roots.map((r) => r?.path).filter((p) => typeof p === 'string' && p.trim())
+    : Array.isArray(fileConfig?.allowedRoots)
+      ? fileConfig.allowedRoots.filter((p) => typeof p === 'string' && p.trim())
+      : [];
+  if (savedRoots.length > 0) {
+    config.allowRoots.push(...savedRoots.map((p) => path.resolve(p)));
+  } else {
+    config.allowRoots.push(path.join(os.homedir(), 'HostlineWorkspace'));
+  }
+}
+
 const configuredExecs = [
+  ...(Array.isArray(fileConfig?.allowedExecutables) ? fileConfig.allowedExecutables : []),
   ...(Array.isArray(fileConfig?.execution?.allowedExecutables) ? fileConfig.execution.allowedExecutables : []),
   ...config.allowExecutables,
 ];
@@ -197,15 +214,33 @@ for (const entry of configuredExecs) {
 const logsDir = path.join(config.dataDir, 'logs');
 fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
 fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
-for (const root of config.allowRoots) {
-  fs.mkdirSync(root, { recursive: true });
-}
+const canonicalRoots = [];
+const savedRootMetaMap = new Map(
+  Array.isArray(fileConfig?.roots)
+    ? fileConfig.roots
+        .filter((r) => typeof r?.path === 'string' && r.path.trim())
+        .map((r) => [path.resolve(r.path).toLowerCase(), r])
+    : []
+);
 
-const canonicalRoots = config.allowRoots.map((root, idx) => ({
-  id: idx === 0 ? 'root-primary' : `root-${idx + 1}`,
-  label: path.basename(root) || root,
-  path: fs.realpathSync(root),
-}));
+for (const [idx, root] of config.allowRoots.entries()) {
+  fs.mkdirSync(root, { recursive: true });
+  const realRoot = fs.realpathSync(root);
+  const meta = savedRootMetaMap.get(realRoot.toLowerCase()) || savedRootMetaMap.get(path.resolve(root).toLowerCase());
+  const cmpKey = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
+  if (canonicalRoots.some((r) => (process.platform === 'win32' ? r.path.toLowerCase() : r.path) === cmpKey)) {
+    continue;
+  }
+  canonicalRoots.push({
+    id: meta?.id || (canonicalRoots.length === 0 ? 'root-primary' : `root-${idx + 1}`),
+    label: meta?.label || path.basename(realRoot) || realRoot,
+    path: realRoot,
+    access: meta?.access === 'read-only' ? 'read-only' : 'read-write',
+    allowDelete: meta?.allowDelete === false ? false : true,
+    clientIds: Array.isArray(meta?.clientIds) ? meta.clientIds : [],
+    addedAt: meta?.addedAt || new Date().toISOString(),
+  });
+}
 
 const auditFile = path.join(config.dataDir, 'audit.jsonl');
 const agentLogFile = path.join(logsDir, 'agent.log');
@@ -432,8 +467,134 @@ const logEntries = [];
 const toolCalls = [];
 const approvals = new Map();
 const pendingApprovals = new Map();
-const activeExecutions = new Map(); // requestId -> { abortController, record, killProcessTree? }
+const activeExecutions = new Map(); // requestId -> { abortController, record, killTree? }
 const activeSessions = new Map(); // sessionId -> { clientId, createdAt, lastSeenAt, protocolVersion, externalInitialized }
+const managedProcesses = new Map(); // pid -> ProcessEntry & { killTree }
+
+// Concurrency scheduler for high-volume multi-client tool workloads
+const concurrencyState = {
+  activeRequests: 0,
+  queuedRequests: 0,
+  maxConcurrentRequests: Math.max(
+    4,
+    Math.min(128, Number(fileConfig?.maxConcurrentRequests || config.maxConcurrentRequests || 24))
+  ),
+  maxQueuedRequests: config.maxQueuedRequests || 240,
+  queue: [],
+};
+
+function acquireExecutionSlot(clientRecord) {
+  return new Promise((resolve, reject) => {
+    const canRunNow =
+      concurrencyState.activeRequests < concurrencyState.maxConcurrentRequests &&
+      clientRecord.queueDepth < Math.max(4, Math.min(32, clientRecord.maxConcurrentCalls || 8));
+
+    if (canRunNow) {
+      concurrencyState.activeRequests += 1;
+      let released = false;
+      resolve(() => {
+        if (released) return;
+        released = true;
+        concurrencyState.activeRequests = Math.max(0, concurrencyState.activeRequests - 1);
+        drainExecutionQueue();
+      });
+      return;
+    }
+
+    if (concurrencyState.queuedRequests >= concurrencyState.maxQueuedRequests) {
+      const err = new Error(
+        `Agent workload queue full (${concurrencyState.activeRequests} running, ${concurrencyState.queuedRequests} queued). Retry shortly.`
+      );
+      err.code = 'RATE_LIMITED';
+      err.status = 429;
+      reject(err);
+      return;
+    }
+
+    concurrencyState.queuedRequests += 1;
+    concurrencyState.queue.push({ clientRecord, resolve });
+  });
+}
+
+function drainExecutionQueue() {
+  if (concurrencyState.queue.length === 0) return;
+  for (let i = 0; i < concurrencyState.queue.length; i += 1) {
+    if (concurrencyState.activeRequests >= concurrencyState.maxConcurrentRequests) break;
+    const item = concurrencyState.queue[i];
+    const clientLimit = Math.max(4, Math.min(32, item.clientRecord.maxConcurrentCalls || 8));
+    if (item.clientRecord.queueDepth < clientLimit) {
+      concurrencyState.queue.splice(i, 1);
+      i -= 1;
+      concurrencyState.queuedRequests = Math.max(0, concurrencyState.queuedRequests - 1);
+      concurrencyState.activeRequests += 1;
+      let released = false;
+      item.resolve(() => {
+        if (released) return;
+        released = true;
+        concurrencyState.activeRequests = Math.max(0, concurrencyState.activeRequests - 1);
+        drainExecutionQueue();
+      });
+    }
+  }
+}
+
+// Opt-in HTTPS tunnel state (disabled by default; strictly preserves loopback binding)
+const WEB_AI_DEFAULT_ORIGINS = [
+  'https://chatgpt.com',
+  'https://chat.openai.com',
+  'https://claude.ai',
+  'https://gemini.google.com',
+  'https://aistudio.google.com',
+];
+
+const networkState = {
+  tunnelEnabled: false,
+  tunnelProvider: ['cloudflared-quick', 'cloudflare-named', 'custom-https', 'wireguard-peer'].includes(fileConfig?.tunnel?.provider)
+    ? fileConfig.tunnel.provider
+    : 'none',
+  tunnelEndpoint: null,
+  tunnelStatus: 'disabled',
+  tunnelLastError: null,
+  tunnelStartedAt: null,
+  customTunnelUrl: typeof fileConfig?.tunnel?.customUrl === 'string' ? fileConfig.tunnel.customUrl : null,
+  webAiOrigins: Array.isArray(fileConfig?.tunnel?.webAiOrigins) ? fileConfig.tunnel.webAiOrigins : [],
+  childProcess: null,
+  bytesInWindow: [],
+  bytesOutWindow: [],
+};
+
+function recordTrafficBytes(bytesIn, bytesOut) {
+  const now = Date.now();
+  if (bytesIn > 0) networkState.bytesInWindow.push({ t: now, b: bytesIn });
+  if (bytesOut > 0) networkState.bytesOutWindow.push({ t: now, b: bytesOut });
+  const cutoff = now - 60000;
+  while (networkState.bytesInWindow.length && networkState.bytesInWindow[0].t < cutoff) networkState.bytesInWindow.shift();
+  while (networkState.bytesOutWindow.length && networkState.bytesOutWindow[0].t < cutoff) networkState.bytesOutWindow.shift();
+}
+
+function getTrafficTotalsLastMin() {
+  const cutoff = Date.now() - 60000;
+  const bytesIn = networkState.bytesInWindow.filter((x) => x.t >= cutoff).reduce((acc, x) => acc + x.b, 0);
+  const bytesOut = networkState.bytesOutWindow.filter((x) => x.t >= cutoff).reduce((acc, x) => acc + x.b, 0);
+  return { bytesInLastMin: bytesIn, bytesOutLastMin: bytesOut };
+}
+
+function resolveCloudflaredPath() {
+  const onPath = resolveExecutableAbsolute('cloudflared');
+  if (onPath) return onPath;
+  if (process.platform === 'win32') {
+    const candidates = [
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Cloudflare', 'Cloudflared', 'cloudflared.exe'),
+      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Cloudflare', 'Cloudflared', 'cloudflared.exe'),
+      path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Links', 'cloudflared.exe'),
+      path.join(os.homedir(), 'scoop', 'shims', 'cloudflared.exe'),
+    ];
+    for (const c of candidates) {
+      if (c && fs.existsSync(c)) return c;
+    }
+  }
+  return null;
+}
 
 const policy = {
   bindAddress: config.host,
@@ -445,18 +606,64 @@ const policy = {
   plaintextCredentialsExported: plaintextExportEnabled,
   remoteTunnelEnabled: false,
   maxRequestBodyBytes: 1024 * 1024,
-  defaultCommandTimeoutMs: config.commandTimeoutMs,
-  maxOutputBytes: config.maxOutputBytes,
-  blockedCommandPatterns: [],
-  confirmOnDelete: true,
-  confirmOnProcessTerminate: true,
-  confirmOnOutsideCwd: true,
-  confirmOnWrite: true,
-  confirmOnExec: true,
+  defaultCommandTimeoutMs: Number(fileConfig?.defaultCommandTimeoutMs || config.commandTimeoutMs),
+  maxOutputBytes: Number(fileConfig?.maxOutputBytes || config.maxOutputBytes),
+  blockedCommandPatterns: Array.isArray(fileConfig?.blockedCommandPatterns) ? fileConfig.blockedCommandPatterns : [],
+  confirmOnDelete: fileConfig?.confirmOnDelete !== undefined ? Boolean(fileConfig.confirmOnDelete) : true,
+  confirmOnProcessTerminate: fileConfig?.confirmOnProcessTerminate !== undefined ? Boolean(fileConfig.confirmOnProcessTerminate) : true,
+  confirmOnOutsideCwd: fileConfig?.confirmOnOutsideCwd !== undefined ? Boolean(fileConfig.confirmOnOutsideCwd) : true,
+  confirmOnWrite: fileConfig?.confirmOnWrite !== undefined ? Boolean(fileConfig.confirmOnWrite) : true,
+  confirmOnExec: fileConfig?.confirmOnExec !== undefined ? Boolean(fileConfig.confirmOnExec) : true,
   allowedRoots: canonicalRoots.map((r) => r.path),
   allowedExecutables: allowedExecutablesResolved,
-  allowScriptHosts: config.allowScriptHosts,
+  allowScriptHosts: fileConfig?.allowScriptHosts !== undefined ? Boolean(fileConfig.allowScriptHosts) : config.allowScriptHosts,
 };
+
+function buildAgentConfigSnapshot() {
+  return {
+    version: AGENT_VERSION,
+    host: policy.bindAddress,
+    port: boundPort || policy.port,
+    allowedOrigins: Array.from(new Set([...(Array.isArray(fileConfig?.allowedOrigins) ? fileConfig.allowedOrigins : []), ...config.allowedOrigins])),
+    allowedRoots: canonicalRoots.map((r) => r.path),
+    roots: canonicalRoots.map((r) => ({
+      id: r.id,
+      path: r.path,
+      label: r.label,
+      access: r.access,
+      allowDelete: r.allowDelete,
+      clientIds: r.clientIds,
+      addedAt: r.addedAt,
+    })),
+    allowedExecutables: [...policy.allowedExecutables],
+    blockedCommandPatterns: [...policy.blockedCommandPatterns],
+    allowScriptHosts: policy.allowScriptHosts,
+    confirmOnWrite: policy.confirmOnWrite,
+    confirmOnDelete: policy.confirmOnDelete,
+    confirmOnExec: policy.confirmOnExec,
+    confirmOnProcessTerminate: policy.confirmOnProcessTerminate,
+    confirmOnOutsideCwd: policy.confirmOnOutsideCwd,
+    maxRequestBodyBytes: policy.maxRequestBodyBytes,
+    maxOutputBytes: policy.maxOutputBytes,
+    defaultCommandTimeoutMs: policy.defaultCommandTimeoutMs,
+    maxConcurrentRequests: concurrencyState.maxConcurrentRequests,
+    tunnel: {
+      enabled: networkState.tunnelEnabled,
+      provider: networkState.tunnelProvider,
+      customUrl: networkState.customTunnelUrl,
+      webAiOrigins: networkState.webAiOrigins,
+    },
+  };
+}
+
+function persistAgentConfig() {
+  try {
+    const snap = buildAgentConfigSnapshot();
+    writeAtomicPrivateFile(agentJsonFile, JSON.stringify(snap, null, 2));
+  } catch (err) {
+    recordLog('WARN', 'config', `Failed to persist config/agent.json: ${err.message}`);
+  }
+}
 
 const TOOLS = [
   {
@@ -486,18 +693,20 @@ const TOOLS = [
   {
     name: 'fs.list_directory',
     category: 'filesystem',
-    description: 'List entries inside an allowlisted directory without following symlinks.',
-    inputSchemaVersion: '1.1.0',
+    description: 'List entries inside an allowlisted directory without following symlinks (paginated, non-blocking).',
+    inputSchemaVersion: '1.2.0',
     riskLevel: 'low',
     requiresAllowlist: true,
     defaultPolicy: 'allow',
     enabled: true,
-    timeoutMs: 8000,
+    timeoutMs: 12000,
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Absolute path inside an allowlisted root, or empty for primary root.' },
         includeHidden: { type: 'boolean', description: 'Include dotfiles and hidden entries.' },
+        cursor: { type: 'string', description: 'Optional pagination offset cursor.' },
+        limit: { type: 'number', description: 'Max entries per page (default 500, max 1000).' },
       },
       additionalProperties: false,
     },
@@ -505,17 +714,19 @@ const TOOLS = [
   {
     name: 'fs.read_file',
     category: 'filesystem',
-    description: 'Read a UTF-8 text file inside an allowlisted directory (max 256 KB, O_NOFOLLOW).',
-    inputSchemaVersion: '1.1.0',
+    description: 'Read a UTF-8 text file inside an allowlisted directory (chunked up to 512 KB per call, O_NOFOLLOW).',
+    inputSchemaVersion: '1.2.0',
     riskLevel: 'low',
     requiresAllowlist: true,
     defaultPolicy: 'allow',
     enabled: true,
-    timeoutMs: 8000,
+    timeoutMs: 10000,
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Absolute file path inside an allowlisted root.' },
+        offsetBytes: { type: 'number', description: 'Optional starting byte offset for large files.' },
+        maxBytes: { type: 'number', description: 'Optional byte limit (default 262144, max 524288).' },
       },
       required: ['path'],
       additionalProperties: false,
@@ -939,6 +1150,19 @@ function getAllowedOriginsSet() {
   for (const o of config.allowedOrigins) {
     if (o) set.add(o.replace(/\/+$/, ''));
   }
+  if (Array.isArray(fileConfig?.allowedOrigins)) {
+    for (const o of fileConfig.allowedOrigins) {
+      if (typeof o === 'string' && o.trim()) set.add(o.trim().replace(/\/+$/, ''));
+    }
+  }
+  for (const o of networkState.webAiOrigins) {
+    if (typeof o === 'string' && o.trim()) set.add(o.trim().replace(/\/+$/, ''));
+  }
+  if (networkState.tunnelEnabled && networkState.tunnelEndpoint) {
+    try {
+      set.add(new URL(networkState.tunnelEndpoint).origin);
+    } catch { /* ignore */ }
+  }
   return set;
 }
 
@@ -952,7 +1176,7 @@ function applyCorsAndSecurityHeaders(req, res) {
   const normalized = String(origin).replace(/\/+$/, '');
   if (!getAllowedOriginsSet().has(normalized)) return false;
   res.setHeader('Access-Control-Allow-Origin', normalized);
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
     'Authorization, Content-Type, X-Hostline-CSRF, X-Hostline-Request-Id, Last-Event-ID, MCP-Protocol-Version, Mcp-Session-Id'
@@ -1189,9 +1413,51 @@ function resolveAllowedPath(rawPath, allowedRootIds, opts = { rejectSymlinks: tr
   return { resolved: realCandidate, root: matchedRoot };
 }
 
-function readRegularFileNoFollow(filePath, allowedRootIds, maxBytes = 256 * 1024) {
+async function listDirectoryAsync(resolved, { includeHidden = false, cursor = '0', limit = 500 } = {}) {
+  const dirents = await fs.promises.readdir(resolved, { withFileTypes: true });
+  const visible = dirents.filter((d) => includeHidden || !d.name.startsWith('.'));
+  const totalCount = visible.length;
+  const safeLimit = Math.max(1, Math.min(1000, Number(limit) || 500));
+  const startIndex = Math.max(0, Number.isFinite(Number(cursor)) ? Math.floor(Number(cursor)) : 0);
+  const slice = visible.slice(startIndex, startIndex + safeLimit);
+  const entries = [];
+
+  for (let i = 0; i < slice.length; i += 1) {
+    const d = slice[i];
+    const full = path.join(resolved, d.name);
+    let sizeBytes = 0;
+    let modifiedAt = new Date().toISOString();
+    try {
+      const st = await fs.promises.lstat(full);
+      sizeBytes = st.isFile() ? st.size : 0;
+      modifiedAt = st.mtime.toISOString();
+    } catch {
+      // leave defaults
+    }
+    entries.push({
+      name: d.name,
+      path: full,
+      kind: d.isDirectory() ? 'directory' : d.isSymbolicLink() ? 'symlink' : 'file',
+      sizeBytes,
+      modifiedAt,
+      hidden: d.name.startsWith('.'),
+      readOnly: false,
+    });
+    if ((i + 1) % 50 === 0) {
+      await new Promise((r) => setImmediate(r));
+    }
+  }
+
+  const nextOffset = startIndex + slice.length;
+  const nextCursor = nextOffset < totalCount ? String(nextOffset) : null;
+  return { entries, nextCursor, totalCount };
+}
+
+function readRegularFileNoFollow(filePath, allowedRootIds, maxBytes = 256 * 1024, offsetBytes = 0) {
   const { resolved } = resolveAllowedPath(filePath, allowedRootIds, { rejectSymlinks: true });
   const flags = fs.constants.O_RDONLY | (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+  const cappedMax = Math.max(1, Math.min(512 * 1024, Number(maxBytes) || 256 * 1024));
+  const startOffset = Math.max(0, Math.floor(Number(offsetBytes) || 0));
   let fd;
   try {
     fd = fs.openSync(resolved, flags);
@@ -1210,14 +1476,26 @@ function readRegularFileNoFollow(filePath, allowedRootIds, maxBytes = 256 * 1024
       err.code = 'INVALID_REQUEST';
       throw err;
     }
-    if (st.size > maxBytes) {
-      const err = new Error(`File exceeds ${maxBytes} byte read limit.`);
-      err.code = 'INVALID_REQUEST';
-      throw err;
+    if (startOffset === 0 && !offsetBytes && st.size > cappedMax && cappedMax <= 256 * 1024) {
+      // Preserve explicit error if caller didn't request chunked offset and file exceeds default 256KB limit unless maxBytes > size
+      if (maxBytes === 256 * 1024 && st.size > 256 * 1024) {
+        const err = new Error(`File exceeds ${cappedMax} byte read limit. Pass offsetBytes/maxBytes to stream chunks.`);
+        err.code = 'INVALID_REQUEST';
+        throw err;
+      }
     }
-    const buf = Buffer.alloc(st.size);
-    const bytesRead = fs.readSync(fd, buf, 0, st.size, 0);
-    return { path: resolved, sizeBytes: bytesRead, content: buf.subarray(0, bytesRead).toString('utf8') };
+    const remaining = Math.max(0, st.size - startOffset);
+    const toRead = Math.min(remaining, cappedMax);
+    const buf = Buffer.alloc(toRead);
+    const bytesRead = toRead > 0 ? fs.readSync(fd, buf, 0, toRead, startOffset) : 0;
+    return {
+      path: resolved,
+      totalBytes: st.size,
+      offsetBytes: startOffset,
+      sizeBytes: bytesRead,
+      truncated: startOffset + bytesRead < st.size,
+      content: buf.subarray(0, bytesRead).toString('utf8'),
+    };
   } finally {
     fs.closeSync(fd);
   }
@@ -1364,7 +1642,7 @@ function killProcessTree(child) {
   }, 400).unref?.();
 }
 
-function runExecutableSafely(resolvedExecutable, args, cwd, timeoutMs, maxOutputBytes, abortSignal, onSpawn) {
+function runExecutableSafely(resolvedExecutable, args, cwd, timeoutMs, maxOutputBytes, abortSignal, onSpawn, ownerClientId = null) {
   return new Promise((resolve, reject) => {
     const child = spawn(resolvedExecutable, args, {
       cwd,
@@ -1373,7 +1651,26 @@ function runExecutableSafely(resolvedExecutable, args, cwd, timeoutMs, maxOutput
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    onSpawn?.(() => killProcessTree(child));
+    const procKill = () => killProcessTree(child);
+    onSpawn?.(procKill);
+    if (child.pid) {
+      managedProcesses.set(child.pid, {
+        pid: child.pid,
+        ppid: process.pid,
+        name: path.basename(resolvedExecutable),
+        executablePath: resolvedExecutable,
+        user: process.env.USERNAME || process.env.USER || 'hostline',
+        cpuPercent: 0,
+        memoryBytes: 0,
+        threads: 1,
+        status: 'running',
+        managedByHostline: true,
+        ownerClientId,
+        startedAt: new Date().toISOString(),
+        commandLine: `${resolvedExecutable} ${args.join(' ')}`.trim(),
+        killTree: procKill,
+      });
+    }
 
     let stdoutBuf = Buffer.alloc(0);
     let stderrBuf = Buffer.alloc(0);
@@ -1422,6 +1719,7 @@ function runExecutableSafely(resolvedExecutable, args, cwd, timeoutMs, maxOutput
       stderrBuf = appendChunk(stderrBuf, chunk);
     });
     child.on('error', (err) => {
+      if (child.pid) managedProcesses.delete(child.pid);
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -1429,6 +1727,7 @@ function runExecutableSafely(resolvedExecutable, args, cwd, timeoutMs, maxOutput
       reject(err);
     });
     child.on('close', (code) => {
+      if (child.pid) managedProcesses.delete(child.pid);
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -1685,9 +1984,21 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
     toolName: tool.name,
     category: tool.category,
     argumentsSummary: summarizeArgs(tool.name, args),
-    status: 'running',
+    status: 'queued',
     durationMs: 0,
   };
+
+  let releaseSlot;
+  try {
+    releaseSlot = await acquireExecutionSlot(client);
+  } catch (err) {
+    clientEntry.errorCount += 1;
+    client.totalCalls += 1;
+    client.errorRatePercent = Number(((clientEntry.errorCount / client.totalCalls) * 100).toFixed(1));
+    return { isError: true, payload: { code: err.code || 'RATE_LIMITED', message: err.message, requestId } };
+  }
+
+  callRecord.status = 'running';
   const execAbort = new AbortController();
   const activeEntry = { abortController: execAbort, record: callRecord, killTree: null };
   activeExecutions.set(requestId, activeEntry);
@@ -1714,45 +2025,35 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
         memoryFreeBytes: os.freemem(),
         uptimeSeconds: Math.floor(os.uptime()),
         agentVersion: AGENT_VERSION,
+        activeRequests: concurrencyState.activeRequests,
+        queuedRequests: concurrencyState.queuedRequests,
       };
     } else if (tool.name === 'storage.volumes') {
       resultData = canonicalRoots
         .filter((r) => client.allowedRootIds.includes(r.id))
-        .map((r) => ({ id: r.id, label: r.label, path: r.path }));
+        .map((r) => ({ id: r.id, label: r.label, path: r.path, access: r.access, allowDelete: r.allowDelete }));
     } else if (tool.name === 'fs.list_directory') {
       const { resolved } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
-      const dirents = fs.readdirSync(resolved, { withFileTypes: true });
-      const entries = dirents
-        .filter((d) => args.includeHidden || !d.name.startsWith('.'))
-        .map((d) => {
-          const full = path.join(resolved, d.name);
-          let sizeBytes = null;
-          let modifiedAt = null;
-          try {
-            const st = fs.lstatSync(full);
-            sizeBytes = st.isFile() ? st.size : null;
-            modifiedAt = st.mtime.toISOString();
-          } catch {
-            // leave null
-          }
-          return {
-            name: d.name,
-            path: full,
-            kind: d.isDirectory() ? 'directory' : d.isSymbolicLink() ? 'symlink' : 'file',
-            sizeBytes,
-            modifiedAt,
-          };
-        });
-      resultData = { path: resolved, entries };
+      const listed = await listDirectoryAsync(resolved, {
+        includeHidden: Boolean(args.includeHidden),
+        cursor: args.cursor,
+        limit: args.limit,
+      });
+      resultData = { path: resolved, entries: listed.entries, nextCursor: listed.nextCursor, totalCount: listed.totalCount };
     } else if (tool.name === 'fs.read_file') {
-      resultData = readRegularFileNoFollow(args.path, client.allowedRootIds, 256 * 1024);
+      resultData = readRegularFileNoFollow(args.path, client.allowedRootIds, args.maxBytes ?? 256 * 1024, args.offsetBytes ?? 0);
     } else if (tool.name === 'fs.write_file') {
       if (typeof args.path !== 'string' || typeof args.content !== 'string') {
         const err = new Error('fs.write_file requires string "path" and "content".');
         err.code = 'INVALID_REQUEST';
         throw err;
       }
-      const { resolved: initialResolved } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
+      const { resolved: initialResolved, root: initialRoot } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
+      if (initialRoot.access === 'read-only') {
+        const err = new Error(`Write denied: root "${initialRoot.label}" (${initialRoot.path}) is set to read-only.`);
+        err.code = 'ROOT_READ_ONLY';
+        throw err;
+      }
       if (policy.confirmOnWrite) {
         callRecord.status = 'awaiting_approval';
         const approvalResult = await requestOperatorApproval({
@@ -1778,7 +2079,13 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
         approvalMeta = { approvalId: approvalResult.approval.approvalId, decision: 'approved', decidedAt: approvalResult.approval.decidedAt };
       }
       callRecord.status = 'running';
-      // Revalidate raw path immediately before write to close TOCTOU window!
+      // Revalidate raw path & write permission immediately before write to close TOCTOU window!
+      const { root: finalRoot } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
+      if (finalRoot.access === 'read-only') {
+        const err = new Error(`Write denied: root "${finalRoot.label}" changed to read-only during approval.`);
+        err.code = 'ROOT_READ_ONLY';
+        throw err;
+      }
       const writeResult = writeFileAtomicNoFollow(args.path, args.content, client.allowedRootIds, Boolean(args.exclusive));
       resultData = { ...writeResult, approval: approvalMeta };
     } else if (tool.name === 'fs.rename_entry') {
@@ -1787,8 +2094,13 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
         err.code = 'INVALID_REQUEST';
         throw err;
       }
-      const { resolved: initialSrc } = resolveAllowedPath(args.sourcePath, client.allowedRootIds, { rejectSymlinks: true });
-      const { resolved: initialDst } = resolveAllowedPath(args.destinationPath, client.allowedRootIds, { rejectSymlinks: true });
+      const { resolved: initialSrc, root: srcRoot } = resolveAllowedPath(args.sourcePath, client.allowedRootIds, { rejectSymlinks: true });
+      const { resolved: initialDst, root: dstRoot } = resolveAllowedPath(args.destinationPath, client.allowedRootIds, { rejectSymlinks: true });
+      if (srcRoot.access === 'read-only' || dstRoot.access === 'read-only') {
+        const err = new Error('Rename denied: source and destination roots must both allow writes.');
+        err.code = 'ROOT_READ_ONLY';
+        throw err;
+      }
       if (policy.confirmOnWrite) {
         callRecord.status = 'awaiting_approval';
         const approvalResult = await requestOperatorApproval({
@@ -1815,8 +2127,13 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
       }
       callRecord.status = 'running';
       // Revalidate both source and destination immediately before rename!
-      const { resolved: finalSrc } = resolveAllowedPath(args.sourcePath, client.allowedRootIds, { rejectSymlinks: true });
-      const { resolved: finalDst } = resolveAllowedPath(args.destinationPath, client.allowedRootIds, { rejectSymlinks: true });
+      const { resolved: finalSrc, root: finalSrcRoot } = resolveAllowedPath(args.sourcePath, client.allowedRootIds, { rejectSymlinks: true });
+      const { resolved: finalDst, root: finalDstRoot } = resolveAllowedPath(args.destinationPath, client.allowedRootIds, { rejectSymlinks: true });
+      if (finalSrcRoot.access === 'read-only' || finalDstRoot.access === 'read-only') {
+        const err = new Error('Rename denied: root became read-only during approval.');
+        err.code = 'ROOT_READ_ONLY';
+        throw err;
+      }
       const srcStat = fs.lstatSync(finalSrc);
       if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
         const err = new Error('Source must be a regular non-symlink file.');
@@ -1841,7 +2158,17 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
         err.code = 'INVALID_REQUEST';
         throw err;
       }
-      const { resolved: initialResolved } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
+      const { resolved: initialResolved, root: delRoot } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
+      if (delRoot.access === 'read-only') {
+        const err = new Error(`Delete denied: root "${delRoot.label}" is read-only.`);
+        err.code = 'ROOT_READ_ONLY';
+        throw err;
+      }
+      if (!delRoot.allowDelete) {
+        const err = new Error(`Delete denied: deletions are disabled on root "${delRoot.label}".`);
+        err.code = 'DELETE_DISABLED';
+        throw err;
+      }
       if (!fs.existsSync(initialResolved)) {
         const err = new Error('Target file does not exist.');
         err.code = 'NOT_FOUND';
@@ -1879,7 +2206,12 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
       }
       callRecord.status = 'running';
       // Revalidate immediately before unlink!
-      const { resolved: finalTarget } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
+      const { resolved: finalTarget, root: finalDelRoot } = resolveAllowedPath(args.path, client.allowedRootIds, { rejectSymlinks: true });
+      if (finalDelRoot.access === 'read-only' || !finalDelRoot.allowDelete) {
+        const err = new Error('Delete denied: root permissions changed during approval.');
+        err.code = finalDelRoot.access === 'read-only' ? 'ROOT_READ_ONLY' : 'DELETE_DISABLED';
+        throw err;
+      }
       const finalStat = fs.lstatSync(finalTarget);
       if (finalStat.isSymbolicLink() || !finalStat.isFile()) {
         const err = new Error('Target changed during approval; refusing to delete symlink or non-file.');
@@ -1937,10 +2269,11 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
         finalExec,
         execArgs,
         finalCwd,
-        config.commandTimeoutMs,
-        config.maxOutputBytes,
+        policy.defaultCommandTimeoutMs,
+        policy.maxOutputBytes,
         execAbort.signal,
-        (killer) => { activeEntry.killTree = killer; }
+        (killer) => { activeEntry.killTree = killer; },
+        client.clientId
       );
       callRecord.exitCode = output.exitCode;
       resultData = { ...output, executable: finalExec, args: execArgs, cwd: finalCwd, approval: approvalMeta };
@@ -1967,7 +2300,13 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
     callRecord.status =
       code === 'CANCELLED'
         ? 'cancelled'
-        : code === 'PATH_OUTSIDE_ALLOWLIST' || code === 'SYMLINK_FORBIDDEN' || code === 'COMMAND_POLICY_BLOCKED' || code === 'EXECUTABLE_NOT_ALLOWLISTED' || code === 'PERMISSION_DENIED'
+        : code === 'PATH_OUTSIDE_ALLOWLIST' ||
+            code === 'SYMLINK_FORBIDDEN' ||
+            code === 'COMMAND_POLICY_BLOCKED' ||
+            code === 'EXECUTABLE_NOT_ALLOWLISTED' ||
+            code === 'PERMISSION_DENIED' ||
+            code === 'ROOT_READ_ONLY' ||
+            code === 'DELETE_DISABLED'
           ? 'denied'
           : 'error';
     callRecord.errorMessage = redactSecrets(message);
@@ -1988,6 +2327,7 @@ async function executeToolCall(clientEntry, toolName, rawArgs) {
   } finally {
     client.queueDepth = Math.max(0, client.queueDepth - 1);
     activeExecutions.delete(requestId);
+    releaseSlot();
     persistState();
   }
 }
@@ -2159,9 +2499,12 @@ async function handleMcpPost(req, res) {
 
   const auth = verifyClientAuth(req);
   if (!auth.ok) {
+    res.setHeader('WWW-Authenticate', 'Bearer realm="Hostline MCP"');
     appendAudit('warning', 'unauthenticated', 'mcp.auth_failed', auth.code, 'blocked', requestId);
     return sendError(res, auth.status, auth.code, auth.message, requestId);
   }
+  const reqLen = Number(req.headers['content-length'] || 0);
+  if (Number.isFinite(reqLen) && reqLen > 0) recordTrafficBytes(reqLen, 0);
 
   // Validate MCP-Protocol-Version header when provided
   const protoHeader = req.headers['mcp-protocol-version'];
@@ -2385,7 +2728,10 @@ function handleMcpGetSse(req, res, requestId) {
     return sendError(res, 406, 'INVALID_REQUEST', 'GET /mcp requires Accept: text/event-stream.', requestId);
   }
   const auth = verifyClientAuth(req);
-  if (!auth.ok) return sendError(res, auth.status, auth.code, auth.message, requestId);
+  if (!auth.ok) {
+    res.setHeader('WWW-Authenticate', 'Bearer realm="Hostline MCP"');
+    return sendError(res, auth.status, auth.code, auth.message, requestId);
+  }
 
   const incomingSessionId = req.headers['mcp-session-id'] ? String(req.headers['mcp-session-id']) : null;
   if (incomingSessionId) {
@@ -2446,6 +2792,23 @@ const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url || '/', `http://${config.host}:${boundPort}`);
   const pathname = parsedUrl.pathname;
 
+  const hostHdr = String(req.headers.host || '');
+  const isForwardedOrNonLoopbackHost =
+    Boolean(req.headers['cf-connecting-ip']) ||
+    Boolean(req.headers['x-forwarded-host']) ||
+    (hostHdr.length > 0 && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(hostHdr));
+
+  if (isForwardedOrNonLoopbackHost && pathname !== '/mcp') {
+    appendAudit('warning', 'remote-tunnel', 'route.blocked', `${req.method} ${pathname}`, 'blocked', requestId);
+    return sendError(
+      res,
+      403,
+      'PERMISSION_DENIED',
+      'Remote tunnel access is strictly confined to /mcp. Operator endpoints are loopback-only.',
+      requestId
+    );
+  }
+
   if (req.method === 'GET' && pathname === '/api/v1/health') {
     return sendOk(
       res,
@@ -2454,6 +2817,9 @@ const server = http.createServer(async (req, res) => {
         version: AGENT_VERSION,
         protocolVersion: PROTOCOL_VERSION,
         uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
+        activeRequests: concurrencyState.activeRequests,
+        queuedRequests: concurrencyState.queuedRequests,
+        tunnelEnabled: networkState.tunnelEnabled,
       },
       requestId
     );
@@ -2489,7 +2855,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Operator auth (and CSRF for state changes)
-  const isMutation = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE';
+  const isMutation = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE';
   const auth = verifyOperatorAuth(req, isMutation);
   if (!auth.ok) {
     return sendError(res, auth.status, auth.code, auth.message, requestId);
@@ -2553,6 +2919,11 @@ const server = http.createServer(async (req, res) => {
         agentStartedAt: startedAtIso,
         loopbackEndpoint: `http://${config.host}:${boundPort}`,
         detectedClients: Array.from(clients.values()).map((c) => c.record.displayName),
+        activeRequests: concurrencyState.activeRequests,
+        queuedRequests: concurrencyState.queuedRequests,
+        maxConcurrentRequests: concurrencyState.maxConcurrentRequests,
+        maxQueuedRequests: concurrencyState.maxQueuedRequests,
+        sleepTimeoutMinutes: cachedSleepTimeoutMinutes,
       },
       requestId
     );
@@ -2679,43 +3050,181 @@ const server = http.createServer(async (req, res) => {
     try {
       const requested = parsedUrl.searchParams.get('path') || '';
       const includeHidden = parsedUrl.searchParams.get('includeHidden') === 'true';
+      const cursor = parsedUrl.searchParams.get('cursor') || '0';
+      const limit = Number(parsedUrl.searchParams.get('limit') || 500);
       const { resolved, root } = resolveAllowedPath(requested, canonicalRoots.map((r) => r.id), { rejectSymlinks: true });
-      const dirents = fs.readdirSync(resolved, { withFileTypes: true });
-      const entries = dirents
-        .filter((d) => includeHidden || !d.name.startsWith('.'))
-        .map((d) => {
-          const full = path.join(resolved, d.name);
-          let sizeBytes = 0;
-          let modifiedAt = new Date().toISOString();
-          try {
-            const st = fs.lstatSync(full);
-            sizeBytes = st.size;
-            modifiedAt = st.mtime.toISOString();
-          } catch { /* ignore */ }
-          return {
-            name: d.name,
-            path: full,
-            kind: d.isDirectory() ? 'directory' : d.isSymbolicLink() ? 'symlink' : 'file',
-            sizeBytes,
-            modifiedAt,
-            hidden: d.name.startsWith('.'),
-            readOnly: false,
-          };
-        });
+      const listed = await listDirectoryAsync(resolved, { includeHidden, cursor, limit });
       return sendOk(
         res,
         {
+          rootId: root.id,
+          currentPath: resolved,
           path: resolved,
           parentPath: isInsideRoot(path.dirname(resolved), root.path) && path.dirname(resolved) !== resolved ? path.dirname(resolved) : null,
-          entries,
-          nextCursor: null,
-          totalCount: entries.length,
+          entries: listed.entries,
+          nextCursor: listed.nextCursor,
+          totalCount: listed.totalCount,
         },
         requestId
       );
     } catch (err) {
       return sendError(res, err.code === 'PATH_OUTSIDE_ALLOWLIST' || err.code === 'SYMLINK_FORBIDDEN' ? 403 : 400, err.code || 'INTERNAL_ERROR', err.message, requestId);
     }
+  }
+
+  // --- Allowlisted Folder Roots CRUD ---
+  if (req.method === 'GET' && pathname === '/api/v1/roots') {
+    return sendOk(
+      res,
+      canonicalRoots.map((r) => ({
+        id: r.id,
+        path: r.path,
+        label: r.label,
+        access: r.access,
+        allowDelete: r.allowDelete,
+        clientIds: r.clientIds,
+        addedAt: r.addedAt,
+      })),
+      requestId
+    );
+  }
+
+  if (req.method === 'POST' && pathname === '/api/v1/roots') {
+    try {
+      const parsed = await readJsonBody(req);
+      const rawPath = String(parsed.value?.path || '').trim();
+      if (!rawPath) return sendError(res, 400, 'INVALID_REQUEST', 'Folder path is required.', requestId);
+      assertSafeRawPathInput(rawPath);
+      const resolvedInput = path.resolve(rawPath);
+      // Reject OS critical system directories from accidental blanket allowlisting
+      const lower = resolvedInput.toLowerCase().replace(/\\+$/, '');
+      const systemWinDir = (process.env.WINDIR || 'C:\\Windows').toLowerCase();
+      if (lower === 'c:' || lower === systemWinDir || lower.startsWith(`${systemWinDir}\\`)) {
+        return sendError(res, 403, 'PERMISSION_DENIED', 'Refusing to allowlist core Windows OS directories.', requestId);
+      }
+      fs.mkdirSync(resolvedInput, { recursive: true });
+      const realPath = fs.realpathSync(resolvedInput);
+      const cmpKey = process.platform === 'win32' ? realPath.toLowerCase() : realPath;
+      const existing = canonicalRoots.find((r) => (process.platform === 'win32' ? r.path.toLowerCase() : r.path) === cmpKey);
+      if (existing) {
+        return sendError(res, 409, 'CONFLICT', `Folder "${realPath}" is already allowlisted as ${existing.label}.`, requestId);
+      }
+      const newRoot = {
+        id: `root-${crypto.randomBytes(4).toString('hex')}`,
+        label: String(parsed.value?.label || path.basename(realPath) || realPath).slice(0, 80),
+        path: realPath,
+        access: parsed.value?.access === 'read-write' ? 'read-write' : 'read-only',
+        allowDelete: parsed.value?.access === 'read-write' ? Boolean(parsed.value?.allowDelete) : false,
+        clientIds: Array.isArray(parsed.value?.clientIds)
+          ? parsed.value.clientIds.filter((c) => typeof c === 'string')
+          : Array.from(clients.keys()),
+        addedAt: new Date().toISOString(),
+      };
+      canonicalRoots.push(newRoot);
+      policy.allowedRoots = canonicalRoots.map((r) => r.path);
+      for (const c of clients.values()) {
+        if (!c.record.allowedRootIds.includes(newRoot.id)) {
+          c.record.allowedRootIds.push(newRoot.id);
+        }
+      }
+      persistAgentConfig();
+      persistState();
+      appendAudit('info', 'operator', 'roots.added', `${newRoot.path} (${newRoot.access})`, 'allowed', requestId);
+      emitEvent('roots.updated', canonicalRoots);
+      return sendOk(res, newRoot, requestId, 201);
+    } catch (err) {
+      return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
+    }
+  }
+
+  const rootItemMatch = pathname.match(/^\/api\/v1\/roots\/([^/]+)$/);
+  if (rootItemMatch && req.method === 'PATCH') {
+    try {
+      const rootId = decodeURIComponent(rootItemMatch[1]);
+      const target = canonicalRoots.find((r) => r.id === rootId);
+      if (!target) return sendError(res, 404, 'NOT_FOUND', `Root "${rootId}" not found.`, requestId);
+      const parsed = await readJsonBody(req);
+      const body = parsed.value || {};
+      if (typeof body.label === 'string' && body.label.trim()) target.label = body.label.trim().slice(0, 80);
+      if (body.access === 'read-only' || body.access === 'read-write') {
+        target.access = body.access;
+        if (target.access === 'read-only') target.allowDelete = false;
+      }
+      if (typeof body.allowDelete === 'boolean') {
+        target.allowDelete = target.access === 'read-write' ? body.allowDelete : false;
+      }
+      if (Array.isArray(body.clientIds)) {
+        target.clientIds = body.clientIds.filter((c) => typeof c === 'string');
+      }
+      persistAgentConfig();
+      appendAudit('warning', 'operator', 'roots.updated', `${target.path} (${target.access})`, 'allowed', requestId);
+      emitEvent('roots.updated', canonicalRoots);
+      return sendOk(res, target, requestId);
+    } catch (err) {
+      return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
+    }
+  }
+
+  if (rootItemMatch && req.method === 'DELETE') {
+    const rootId = decodeURIComponent(rootItemMatch[1]);
+    const idx = canonicalRoots.findIndex((r) => r.id === rootId);
+    if (idx < 0) return sendError(res, 404, 'NOT_FOUND', `Root "${rootId}" not found.`, requestId);
+    if (canonicalRoots.length <= 1) {
+      return sendError(res, 409, 'CONFLICT', 'At least one allowlisted root must remain active.', requestId);
+    }
+    const [removed] = canonicalRoots.splice(idx, 1);
+    policy.allowedRoots = canonicalRoots.map((r) => r.path);
+    for (const c of clients.values()) {
+      c.record.allowedRootIds = c.record.allowedRootIds.filter((id) => id !== rootId);
+    }
+    persistAgentConfig();
+    persistState();
+    appendAudit('warning', 'operator', 'roots.removed', removed.path, 'allowed', requestId);
+    emitEvent('roots.updated', canonicalRoots);
+    return sendOk(res, { removed: true, rootId }, requestId);
+  }
+
+  // --- Managed Hostline Child Processes ---
+  if (req.method === 'GET' && pathname === '/api/v1/processes') {
+    const list = Array.from(managedProcesses.values()).map(({ killTree: _ignored, ...rest }) => rest);
+    if (networkState.childProcess && networkState.childProcess.pid) {
+      list.unshift({
+        pid: networkState.childProcess.pid,
+        ppid: process.pid,
+        name: 'cloudflared',
+        executablePath: resolveCloudflaredPath() || 'cloudflared',
+        user: process.env.USERNAME || process.env.USER || 'hostline',
+        cpuPercent: 0,
+        memoryBytes: 0,
+        threads: 1,
+        status: 'running',
+        managedByHostline: true,
+        ownerClientId: null,
+        startedAt: networkState.tunnelStartedAt || startedAtIso,
+        commandLine: `cloudflared tunnel --url http://${config.host}:${boundPort}`,
+      });
+    }
+    return sendOk(res, list, requestId);
+  }
+
+  const procTermMatch = pathname.match(/^\/api\/v1\/processes\/(\d+)\/terminate$/);
+  if (procTermMatch && req.method === 'POST') {
+    const pid = Number(procTermMatch[1]);
+    if (networkState.childProcess && networkState.childProcess.pid === pid) {
+      await stopTunnelInternal('operator-terminated');
+      appendAudit('warning', 'operator', 'process.terminated', `PID ${pid} (cloudflared tunnel)`, 'allowed', requestId);
+      emitEvent('process.terminated', { pid });
+      return sendOk(res, { pid, terminated: true }, requestId);
+    }
+    const managed = managedProcesses.get(pid);
+    if (!managed) {
+      return sendError(res, 404, 'PROCESS_NOT_FOUND', `PID ${pid} is not a running Hostline-managed child process.`, requestId);
+    }
+    managed.killTree?.();
+    managedProcesses.delete(pid);
+    appendAudit('warning', 'operator', 'process.terminated', `PID ${pid} (${managed.name})`, 'allowed', requestId);
+    emitEvent('process.terminated', { pid });
+    return sendOk(res, { pid, terminated: true }, requestId);
   }
 
   if (req.method === 'POST' && pathname === '/api/v1/fs/open-location') {
@@ -2929,6 +3438,192 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && pathname === '/api/v1/security/policy') {
     return sendOk(res, { ...policy, port: boundPort }, requestId);
   }
+
+  if (req.method === 'PATCH' && pathname === '/api/v1/security/policy') {
+    try {
+      const parsed = await readJsonBody(req);
+      const body = parsed.value || {};
+      if (typeof body.confirmOnWrite === 'boolean') policy.confirmOnWrite = body.confirmOnWrite;
+      if (typeof body.confirmOnDelete === 'boolean') policy.confirmOnDelete = body.confirmOnDelete;
+      if (typeof body.confirmOnExec === 'boolean') policy.confirmOnExec = body.confirmOnExec;
+      if (typeof body.confirmOnProcessTerminate === 'boolean') policy.confirmOnProcessTerminate = body.confirmOnProcessTerminate;
+      if (typeof body.confirmOnOutsideCwd === 'boolean') policy.confirmOnOutsideCwd = body.confirmOnOutsideCwd;
+      if (typeof body.allowScriptHosts === 'boolean') policy.allowScriptHosts = body.allowScriptHosts;
+      if (typeof body.defaultCommandTimeoutMs === 'number' && Number.isFinite(body.defaultCommandTimeoutMs)) {
+        policy.defaultCommandTimeoutMs = Math.max(200, Math.min(120000, Math.floor(body.defaultCommandTimeoutMs)));
+      }
+      if (typeof body.maxOutputBytes === 'number' && Number.isFinite(body.maxOutputBytes)) {
+        policy.maxOutputBytes = Math.max(256, Math.min(1024 * 1024, Math.floor(body.maxOutputBytes)));
+      }
+      if (Array.isArray(body.allowedExecutables)) {
+        const nextResolved = [];
+        for (const candidate of body.allowedExecutables) {
+          if (typeof candidate !== 'string' || !candidate.trim()) continue;
+          const base = path.basename(candidate.trim()).toLowerCase();
+          if (!policy.allowScriptHosts && SHELL_AND_SCRIPT_HOSTS.has(base)) {
+            return sendError(res, 403, 'COMMAND_POLICY_BLOCKED', `Refusing to add blocked shell/script host "${base}" to allowlist.`, requestId);
+          }
+          const abs = resolveExecutableAbsolute(candidate.trim());
+          if (!abs) {
+            return sendError(res, 400, 'INVALID_REQUEST', `Executable "${candidate}" could not be resolved on disk.`, requestId);
+          }
+          const absBase = path.basename(abs).toLowerCase();
+          if (!policy.allowScriptHosts && SHELL_AND_SCRIPT_HOSTS.has(absBase)) {
+            return sendError(res, 403, 'COMMAND_POLICY_BLOCKED', `Resolved target "${absBase}" is a blocked shell/script host.`, requestId);
+          }
+          if (!nextResolved.some((e) => (process.platform === 'win32' ? e.toLowerCase() === abs.toLowerCase() : e === abs))) {
+            nextResolved.push(abs);
+          }
+        }
+        allowedExecutablesResolved.splice(0, allowedExecutablesResolved.length, ...nextResolved);
+        policy.allowedExecutables = allowedExecutablesResolved;
+      }
+      persistAgentConfig();
+      appendAudit('warning', 'operator', 'policy.updated', 'Security policy updated', 'allowed', requestId);
+      emitEvent('policy.updated', { ...policy, port: boundPort });
+      return sendOk(res, { ...policy, port: boundPort }, requestId);
+    } catch (err) {
+      return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
+    }
+  }
+
+  // --- Network & Opt-In HTTPS Tunnel Bridge ---
+  if (req.method === 'GET' && pathname === '/api/v1/network') {
+    return sendOk(res, buildNetworkStatusPayload(), requestId);
+  }
+
+  if (req.method === 'PATCH' && pathname === '/api/v1/network/tunnel') {
+    try {
+      const parsed = await readJsonBody(req);
+      const body = parsed.value || {};
+      if (['none', 'cloudflared-quick', 'cloudflare-named', 'custom-https', 'wireguard-peer'].includes(body.tunnelProvider)) {
+        networkState.tunnelProvider = body.tunnelProvider;
+      }
+      if (body.customTunnelUrl !== undefined) {
+        if (body.customTunnelUrl === null || body.customTunnelUrl === '') {
+          networkState.customTunnelUrl = null;
+        } else {
+          const validated = validateHttpsTunnelUrl(String(body.customTunnelUrl));
+          if (!validated.ok) return sendError(res, 400, 'INVALID_REQUEST', validated.error, requestId);
+          networkState.customTunnelUrl = validated.url;
+        }
+      }
+      if (Array.isArray(body.webAiOrigins)) {
+        networkState.webAiOrigins = body.webAiOrigins
+          .filter((o) => typeof o === 'string' && /^https:\/\//i.test(o.trim()))
+          .map((o) => o.trim().replace(/\/+$/, ''))
+          .slice(0, 20);
+      }
+      persistAgentConfig();
+      const payload = buildNetworkStatusPayload();
+      emitEvent('tunnel.updated', payload);
+      emitEvent('network.changed', payload);
+      return sendOk(res, payload, requestId);
+    } catch (err) {
+      return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/v1/network/tunnel/start') {
+    try {
+      const parsed = await readJsonBody(req);
+      const body = parsed.value || {};
+      const provider = ['cloudflared-quick', 'custom-https', 'cloudflare-named'].includes(body.provider)
+        ? body.provider
+        : networkState.tunnelProvider !== 'none'
+          ? networkState.tunnelProvider
+          : 'cloudflared-quick';
+
+      if (provider === 'custom-https' || provider === 'cloudflare-named') {
+        const candidateUrl = body.customTunnelUrl || networkState.customTunnelUrl;
+        const validated = validateHttpsTunnelUrl(String(candidateUrl || ''));
+        if (!validated.ok) {
+          return sendError(res, 400, 'INVALID_REQUEST', validated.error, requestId);
+        }
+        await stopTunnelInternal('reconfiguring');
+        networkState.tunnelProvider = provider;
+        networkState.customTunnelUrl = validated.url;
+        networkState.tunnelEndpoint = validated.url;
+        networkState.tunnelEnabled = true;
+        networkState.tunnelStatus = 'connected';
+        networkState.tunnelLastError = null;
+        networkState.tunnelStartedAt = new Date().toISOString();
+        if (networkState.webAiOrigins.length === 0) networkState.webAiOrigins = [...WEB_AI_DEFAULT_ORIGINS];
+        policy.remoteTunnelEnabled = true;
+        persistAgentConfig();
+        const payload = buildNetworkStatusPayload();
+        appendAudit('warning', 'operator', 'tunnel.started', `${provider} -> ${validated.url}`, 'allowed', requestId);
+        emitEvent('tunnel.updated', payload);
+        emitEvent('network.changed', payload);
+        return sendOk(res, payload, requestId);
+      }
+
+      // cloudflared-quick
+      const startedPayload = await startCloudflaredQuickTunnel();
+      if (networkState.webAiOrigins.length === 0) networkState.webAiOrigins = [...WEB_AI_DEFAULT_ORIGINS];
+      policy.remoteTunnelEnabled = true;
+      persistAgentConfig();
+      appendAudit('warning', 'operator', 'tunnel.started', `cloudflared-quick -> ${startedPayload.tunnelEndpoint || 'pending'}`, 'allowed', requestId);
+      emitEvent('tunnel.updated', startedPayload);
+      emitEvent('network.changed', startedPayload);
+      return sendOk(res, startedPayload, requestId);
+    } catch (err) {
+      networkState.tunnelStatus = 'error';
+      networkState.tunnelLastError = err.message;
+      return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/v1/network/tunnel/stop') {
+    await stopTunnelInternal('operator-stopped');
+    persistAgentConfig();
+    const payload = buildNetworkStatusPayload();
+    appendAudit('info', 'operator', 'tunnel.stopped', 'Loopback-only restored', 'allowed', requestId);
+    emitEvent('tunnel.updated', payload);
+    emitEvent('network.changed', payload);
+    return sendOk(res, payload, requestId);
+  }
+
+  // --- Agent Configuration JSON Read/Save ---
+  if (req.method === 'GET' && pathname === '/api/v1/config') {
+    return sendOk(res, buildAgentConfigSnapshot(), requestId);
+  }
+
+  if (req.method === 'PUT' && pathname === '/api/v1/config') {
+    try {
+      const parsed = await readJsonBody(req);
+      const body = parsed.value;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return sendError(res, 400, 'INVALID_REQUEST', 'Config body must be a JSON object.', requestId);
+      }
+      if (body.host && body.host !== '127.0.0.1' && body.host !== '::1') {
+        return sendError(res, 403, 'PERMISSION_DENIED', 'Refusing non-loopback host in config/agent.json.', requestId);
+      }
+      if (typeof body.confirmOnWrite === 'boolean') policy.confirmOnWrite = body.confirmOnWrite;
+      if (typeof body.confirmOnDelete === 'boolean') policy.confirmOnDelete = body.confirmOnDelete;
+      if (typeof body.confirmOnExec === 'boolean') policy.confirmOnExec = body.confirmOnExec;
+      if (typeof body.confirmOnProcessTerminate === 'boolean') policy.confirmOnProcessTerminate = body.confirmOnProcessTerminate;
+      if (typeof body.confirmOnOutsideCwd === 'boolean') policy.confirmOnOutsideCwd = body.confirmOnOutsideCwd;
+      if (typeof body.maxConcurrentRequests === 'number' && Number.isFinite(body.maxConcurrentRequests)) {
+        concurrencyState.maxConcurrentRequests = Math.max(4, Math.min(128, Math.floor(body.maxConcurrentRequests)));
+      }
+      if (typeof body.defaultCommandTimeoutMs === 'number' && Number.isFinite(body.defaultCommandTimeoutMs)) {
+        policy.defaultCommandTimeoutMs = Math.max(200, Math.min(120000, Math.floor(body.defaultCommandTimeoutMs)));
+      }
+      if (Array.isArray(body.allowedOrigins)) {
+        fileConfig.allowedOrigins = body.allowedOrigins.filter((o) => typeof o === 'string' && /^https?:\/\//i.test(o.trim()));
+      }
+      persistAgentConfig();
+      const snap = buildAgentConfigSnapshot();
+      appendAudit('warning', 'operator', 'config.saved', agentJsonFile, 'allowed', requestId);
+      emitEvent('config.updated', snap);
+      emitEvent('policy.updated', { ...policy, port: boundPort });
+      return sendOk(res, snap, requestId);
+    } catch (err) {
+      return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
+    }
+  }
+
   if (req.method === 'GET' && pathname === '/api/v1/audit') {
     const limit = Math.max(1, Math.min(400, Number(parsedUrl.searchParams.get('limit') || 100)));
     return sendOk(res, auditEntries.slice(0, limit), requestId);
@@ -2941,10 +3636,185 @@ const server = http.createServer(async (req, res) => {
   return sendError(res, 404, 'NOT_FOUND', `Route not found: ${req.method} ${pathname}`, requestId);
 });
 
+// Configure socket & keepalive timeouts for sustained heavy workloads & Web AI proxies
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
+server.requestTimeout = 300000;
+server.maxRequestsPerSocket = 0;
+
+let cachedSleepTimeoutMinutes = null;
+function refreshWindowsSleepHint() {
+  if (process.platform !== 'win32') return;
+  try {
+    const child = spawn('powercfg', ['/query', 'SCHEME_CURRENT', 'SUB_SLEEP', 'STANDBYIDLE'], {
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let out = '';
+    child.stdout?.on('data', (chunk) => { out += chunk.toString('utf8'); });
+    child.on('close', () => {
+      const m = out.match(/Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)/i);
+      if (m) {
+        const secs = parseInt(m[1], 16);
+        if (Number.isFinite(secs)) {
+          cachedSleepTimeoutMinutes = secs === 0 ? 0 : Math.round(secs / 60);
+        }
+      }
+    });
+    child.on('error', () => {});
+  } catch { /* ignore */ }
+}
+
+function validateHttpsTunnelUrl(raw) {
+  const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return { ok: false, error: 'A valid https:// tunnel URL is required.' };
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'Tunnel URL must be a valid URL starting with https://.' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Remote tunnel endpoint must use https:// (TLS encrypted).' };
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return { ok: false, error: 'Tunnel URL cannot include credentials, query strings, or fragments.' };
+  }
+  return { ok: true, url: parsed.origin };
+}
+
+function buildNetworkStatusPayload() {
+  const cfPath = resolveCloudflaredPath();
+  const traffic = getTrafficTotalsLastMin();
+  let mcpSubs = 0;
+  for (const s of mcpSseSubscribers.values()) mcpSubs += s.size;
+  return {
+    loopbackHost: config.host,
+    port: boundPort,
+    listening: server.listening,
+    tlsMode: 'loopback-http',
+    allowedOrigins: Array.from(getAllowedOriginsSet()),
+    activeSseSubscribers: sseSubscribers.size + mcpSubs,
+    tunnelEnabled: networkState.tunnelEnabled,
+    tunnelProvider: networkState.tunnelProvider,
+    tunnelEndpoint: networkState.tunnelEndpoint,
+    tunnelStatus: networkState.tunnelStatus,
+    tunnelBinaryAvailable: Boolean(cfPath),
+    tunnelBinaryPath: cfPath,
+    tunnelLastError: networkState.tunnelLastError,
+    tunnelStartedAt: networkState.tunnelStartedAt,
+    customTunnelUrl: networkState.customTunnelUrl,
+    webAiOrigins: networkState.webAiOrigins,
+    lastHealthCheckMs: 1,
+    bytesInLastMin: traffic.bytesInLastMin,
+    bytesOutLastMin: traffic.bytesOutLastMin,
+  };
+}
+
+async function stopTunnelInternal(reason = 'stopped') {
+  const child = networkState.childProcess;
+  networkState.childProcess = null;
+  if (child) {
+    try { killProcessTree(child); } catch { /* ignore */ }
+  }
+  networkState.tunnelEnabled = false;
+  networkState.tunnelStatus = 'disabled';
+  networkState.tunnelEndpoint = null;
+  networkState.tunnelStartedAt = null;
+  networkState.tunnelLastError = null;
+  policy.remoteTunnelEnabled = false;
+  recordLog('INFO', 'tunnel', `HTTPS tunnel stopped (${reason}).`);
+}
+
+function startCloudflaredQuickTunnel() {
+  const cfPath = resolveCloudflaredPath();
+  if (!cfPath) {
+    const err = new Error('cloudflared is not installed or not in PATH. Install via "winget install Cloudflare.cloudflared" or configure a custom HTTPS reverse-proxy URL.');
+    err.code = 'NOT_FOUND';
+    err.status = 400;
+    return Promise.reject(err);
+  }
+  return new Promise(async (resolve, reject) => {
+    await stopTunnelInternal('restart');
+    networkState.tunnelProvider = 'cloudflared-quick';
+    networkState.tunnelStatus = 'starting';
+    networkState.tunnelLastError = null;
+    networkState.tunnelEndpoint = null;
+
+    const child = spawn(
+      cfPath,
+      ['tunnel', '--no-autoupdate', '--url', `http://${config.host}:${boundPort}`],
+      { shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    networkState.childProcess = child;
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      networkState.tunnelEnabled = true;
+      networkState.tunnelStartedAt = new Date().toISOString();
+      resolve(buildNetworkStatusPayload());
+    }, 9000);
+    timer.unref?.();
+
+    const inspectChunk = (chunk) => {
+      const text = chunk.toString('utf8');
+      const m = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      if (m) {
+        networkState.tunnelEndpoint = m[0];
+        networkState.tunnelEnabled = true;
+        networkState.tunnelStatus = 'connected';
+        networkState.tunnelStartedAt = new Date().toISOString();
+        emitEvent('tunnel.updated', buildNetworkStatusPayload());
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(buildNetworkStatusPayload());
+        }
+      }
+    };
+
+    child.stdout?.on('data', inspectChunk);
+    child.stderr?.on('data', inspectChunk);
+    child.on('error', (err) => {
+      networkState.childProcess = null;
+      networkState.tunnelEnabled = false;
+      networkState.tunnelStatus = 'error';
+      networkState.tunnelLastError = err.message;
+      policy.remoteTunnelEnabled = false;
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+    child.on('close', (code) => {
+      if (networkState.childProcess === child) {
+        networkState.childProcess = null;
+        networkState.tunnelEnabled = false;
+        networkState.tunnelStatus = code && code !== 0 ? 'error' : 'disabled';
+        networkState.tunnelEndpoint = null;
+        policy.remoteTunnelEnabled = false;
+        emitEvent('tunnel.updated', buildNetworkStatusPayload());
+      }
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        const err = new Error(`cloudflared exited with code ${code ?? 'unknown'} before assigning a tunnel URL.`);
+        err.status = 502;
+        reject(err);
+      }
+    });
+  });
+}
+
 server.listen(config.port, config.host, () => {
   const addr = server.address();
   boundPort = typeof addr === 'object' && addr ? addr.port : config.port;
   policy.port = boundPort;
+  refreshWindowsSleepHint();
 
   const previousVault = loadAndVerifyExistingVault();
   if (previousVault.warning) {
@@ -3026,6 +3896,10 @@ server.listen(config.port, config.host, () => {
 function shutdown(signal) {
   recordLog('INFO', 'shutdown', `Received ${signal}; closing Hostline agent cleanly.`);
   inventoryEngine.cancelScan();
+  if (networkState.childProcess) {
+    try { killProcessTree(networkState.childProcess); } catch { /* ignore */ }
+    networkState.childProcess = null;
+  }
   for (const [, active] of activeExecutions.entries()) {
     active.abortController.abort();
     active.killTree?.();

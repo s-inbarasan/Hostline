@@ -49,7 +49,7 @@ export function ConfirmDialog({
       onClick={onCancel}
     >
       <div
-        className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-lg border border-line bg-canvas p-5 shadow-xl sm:p-6"
+        className="hl-card max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-lg border border-line bg-canvas p-5 shadow-xl sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -90,18 +90,18 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onCancel}
-            className="min-h-[42px] w-full rounded-md border border-line bg-canvas px-4 py-2 text-xs font-medium text-ink transition-colors hover:bg-surface whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
+            className="hl-btn-secondary w-full sm:w-auto"
           >
             {cancelLabel}
           </button>
           <button
             type="button"
             onClick={onConfirm}
-            className={`min-h-[42px] w-full rounded-md px-4 py-2 text-xs font-medium transition-all duration-150 active:scale-[0.99] whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto ${
+            className={
               destructive
-                ? 'bg-status-err text-white hover:opacity-90'
-                : 'bg-accent text-canvas hover:bg-accent-hover'
-            }`}
+                ? 'inline-flex min-h-[40px] w-full shrink-0 items-center justify-center rounded-[5px] bg-status-err px-4 py-2 text-[13px] font-medium text-white whitespace-nowrap transition-all duration-150 hover:opacity-90 active:scale-[0.985] sm:w-auto'
+                : 'hl-btn-primary w-full sm:w-auto'
+            }
           >
             {confirmLabel}
           </button>

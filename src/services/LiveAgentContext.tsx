@@ -3,22 +3,30 @@ import { HostlineAgentClient } from '../../packages/agent-stub/http-client';
 import type {
   AgentEvent,
   AgentLogEntry,
+  AllowlistedRoot,
   ApprovalRequest,
   AuditEntry,
   ClientConnection,
+  ClientVendor,
   ConnectionState,
+  DirectoryListingResponse,
   InstallationIdentity,
   InventoryScanState,
   McpConnectionTestResult,
   McpResourceDescriptor,
   McpServerIdentity,
   McpToolDefinition,
+  NetworkStatus,
   OpenLocationRequest,
   OpenLocationResult,
+  ProcessEntry,
+  RootConfigPatch,
   SecurityPolicy,
+  SecurityPolicyPatch,
   StorageVolume,
   SystemSnapshot,
   ToolCallRecord,
+  TunnelConfigPatch,
 } from '../../packages/protocol';
 import { BRAND } from '../config/brand';
 
@@ -41,22 +49,44 @@ interface LiveAgentContextValue {
   system: SystemSnapshot | null;
   volumes: StorageVolume[];
   inventory: InventoryScanState | null;
+  roots: AllowlistedRoot[];
+  network: NetworkStatus | null;
+  processes: ProcessEntry[];
   clients: ClientConnection[];
   tools: McpToolDefinition[];
   resources: McpResourceDescriptor[];
   approvals: ApprovalRequest[];
   toolCalls: ToolCallRecord[];
   policy: SecurityPolicy | null;
+  configJson: string;
   audit: AuditEntry[];
   logs: AgentLogEntry[];
   connectionTests: Record<string, McpConnectionTestResult>;
   decideApproval: (approvalId: string, decision: 'approve' | 'deny', note?: string) => Promise<void>;
   testClientConnection: (clientId: string) => Promise<McpConnectionTestResult | null>;
+  createClient: (input: {
+    displayName: string;
+    vendor: ClientVendor;
+    iconSlug: string;
+    allowedToolCategories: McpToolDefinition['category'][];
+  }) => Promise<{ client: ClientConnection; issuedToken: string } | null>;
   updateClientStatus: (clientId: string, status: ClientConnection['status']) => Promise<void>;
   rotateClientToken: (clientId: string) => Promise<string | null>;
   cancelToolCall: (requestId: string) => Promise<void>;
   openConfigLocation: (targetId: OpenLocationRequest['targetId']) => Promise<OpenLocationResult | null>;
   readResource: (uri: string) => Promise<{ mimeType: string; text: string } | null>;
+  browseDirectory: (path: string, cursor?: string) => Promise<DirectoryListingResponse | null>;
+  addRoot: (path: string, label: string, access: 'read-only' | 'read-write', allowDelete?: boolean) => Promise<void>;
+  updateRoot: (rootId: string, patch: RootConfigPatch) => Promise<void>;
+  toggleRootAccess: (rootId: string) => Promise<void>;
+  toggleRootDelete: (rootId: string) => Promise<void>;
+  removeRoot: (rootId: string) => Promise<void>;
+  terminateProcess: (pid: number) => Promise<void>;
+  updatePolicy: (patch: SecurityPolicyPatch) => Promise<boolean>;
+  updateNetwork: (patch: TunnelConfigPatch) => Promise<void>;
+  startTunnel: (opts?: { provider?: NetworkStatus['tunnelProvider']; customTunnelUrl?: string | null }) => Promise<void>;
+  stopTunnel: () => Promise<void>;
+  saveConfigJson: (next: string) => Promise<{ ok: boolean; error?: string }>;
   startInventoryScan: (opts?: { elevatedScan?: boolean }) => Promise<void>;
   cancelInventoryScan: () => Promise<void>;
   syncInventory: () => Promise<void>;
@@ -83,12 +113,16 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
   const [system, setSystem] = useState<SystemSnapshot | null>(null);
   const [volumes, setVolumes] = useState<StorageVolume[]>([]);
   const [inventory, setInventory] = useState<InventoryScanState | null>(null);
+  const [roots, setRoots] = useState<AllowlistedRoot[]>([]);
+  const [network, setNetwork] = useState<NetworkStatus | null>(null);
+  const [processes, setProcesses] = useState<ProcessEntry[]>([]);
   const [clients, setClients] = useState<ClientConnection[]>([]);
   const [tools, setTools] = useState<McpToolDefinition[]>([]);
   const [resources, setResources] = useState<McpResourceDescriptor[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [toolCalls, setToolCalls] = useState<ToolCallRecord[]>([]);
   const [policy, setPolicy] = useState<SecurityPolicy | null>(null);
+  const [configJson, setConfigJson] = useState<string>('');
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [logs, setLogs] = useState<AgentLogEntry[]>([]);
   const [connectionTests, setConnectionTests] = useState<Record<string, McpConnectionTestResult>>({});
@@ -187,6 +221,21 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
       } else if (event.type === 'inventory.scan.failed') {
         pushNotice('err', state.errorMessage || 'System tool scan failed.');
       }
+    } else if (event.type === 'roots.updated') {
+      const nextRoots = event.payload as AllowlistedRoot[];
+      setRoots(nextRoots);
+      setPolicy((prev) => (prev ? { ...prev, allowedRoots: nextRoots.map((r) => r.path) } : prev));
+    } else if (event.type === 'tunnel.updated' || event.type === 'network.changed') {
+      const nextNet = event.payload as NetworkStatus;
+      setNetwork(nextNet);
+      setPolicy((prev) => (prev ? { ...prev, remoteTunnelEnabled: nextNet.tunnelEnabled } : prev));
+    } else if (event.type === 'policy.updated') {
+      setPolicy(event.payload as SecurityPolicy);
+    } else if (event.type === 'config.updated') {
+      setConfigJson(JSON.stringify(event.payload, null, 2));
+    } else if (event.type === 'process.terminated') {
+      const p = event.payload as { pid: number };
+      setProcesses((prev) => prev.filter((item) => item.pid !== p.pid));
     }
   }, [pushNotice]);
 
@@ -197,12 +246,16 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
       sysRes,
       volRes,
       invRes,
+      rootsRes,
+      netRes,
+      procRes,
       cliRes,
       toolsRes,
       resRes,
       apprRes,
       actRes,
       polRes,
+      cfgRes,
       audRes,
       logRes,
     ] = await Promise.all([
@@ -211,12 +264,16 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
       activeClient.getSystemSnapshot(),
       activeClient.getVolumes(),
       activeClient.getInventory(),
+      activeClient.listRoots(),
+      activeClient.getNetworkStatus(),
+      activeClient.listProcesses(),
       activeClient.listClients(),
       activeClient.listTools(),
       activeClient.listMcpResources(),
       activeClient.listApprovals(),
       activeClient.listToolCalls(100),
       activeClient.getSecurityPolicy(),
+      activeClient.getConfig(),
       activeClient.listAudit(100),
       activeClient.listLogs(100),
     ]);
@@ -232,12 +289,16 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
     if (sysRes.ok) setSystem(sysRes.data);
     if (volRes.ok) setVolumes(volRes.data);
     if (invRes.ok) setInventory(invRes.data);
+    if (rootsRes.ok) setRoots(rootsRes.data);
+    if (netRes.ok) setNetwork(netRes.data);
+    if (procRes.ok) setProcesses(procRes.data);
     if (cliRes.ok) setClients(cliRes.data);
     if (toolsRes.ok) setTools(toolsRes.data);
     if (resRes.ok) setResources(resRes.data);
     if (apprRes.ok) setApprovals(apprRes.data);
     if (actRes.ok) setToolCalls(actRes.data);
     if (polRes.ok) setPolicy(polRes.data);
+    if (cfgRes.ok) setConfigJson(JSON.stringify(cfgRes.data, null, 2));
     if (audRes.ok) setAudit(audRes.data);
     if (logRes.ok) setLogs(logRes.data);
     setConnectionState('online');
@@ -308,12 +369,16 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
     setSystem(null);
     setVolumes([]);
     setInventory(null);
+    setRoots([]);
+    setNetwork(null);
+    setProcesses([]);
     setClients([]);
     setTools([]);
     setResources([]);
     setApprovals([]);
     setToolCalls([]);
     setPolicy(null);
+    setConfigJson('');
     setAudit([]);
     setLogs([]);
     setConnectionTests({});
@@ -470,6 +535,204 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
     pushNotice('ok', 'Scanned system tools and synced dashboard inventory.');
   }, [client, pushNotice]);
 
+  const createClient = useCallback(
+    async (input: {
+      displayName: string;
+      vendor: ClientVendor;
+      iconSlug: string;
+      allowedToolCategories: McpToolDefinition['category'][];
+    }) => {
+      if (!client) return null;
+      const res = await client.createClient(input);
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        return null;
+      }
+      setClients((prev) => [...prev, res.data.client]);
+      pushNotice('ok', `Created scoped client "${res.data.client.displayName}". Copy token now.`);
+      return res.data;
+    },
+    [client, pushNotice]
+  );
+
+  const browseDirectory = useCallback(
+    async (dirPath: string, cursor?: string) => {
+      if (!client) return null;
+      const res = await client.listDirectory({ path: dirPath, cursor, limit: 250 });
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        return null;
+      }
+      return res.data;
+    },
+    [client, pushNotice]
+  );
+
+  const addRoot = useCallback(
+    async (dirPath: string, label: string, access: 'read-only' | 'read-write', allowDelete = false) => {
+      if (!client) return;
+      const res = await client.addRoot({ path: dirPath, label, access, allowDelete });
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        return;
+      }
+      setRoots((prev) => [...prev, res.data]);
+      pushNotice('ok', `Allowlisted folder ${res.data.path} (${res.data.access}).`);
+    },
+    [client, pushNotice]
+  );
+
+  const updateRoot = useCallback(
+    async (rootId: string, patch: RootConfigPatch) => {
+      if (!client) return;
+      const res = await client.updateRoot(rootId, patch);
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        return;
+      }
+      setRoots((prev) => prev.map((r) => (r.id === rootId ? res.data : r)));
+      pushNotice('ok', `Updated folder permission for ${res.data.path} (${res.data.access}).`);
+    },
+    [client, pushNotice]
+  );
+
+  const toggleRootAccess = useCallback(
+    async (rootId: string) => {
+      const target = roots.find((r) => r.id === rootId);
+      if (!target) return;
+      await updateRoot(rootId, {
+        access: target.access === 'read-only' ? 'read-write' : 'read-only',
+      });
+    },
+    [roots, updateRoot]
+  );
+
+  const toggleRootDelete = useCallback(
+    async (rootId: string) => {
+      const target = roots.find((r) => r.id === rootId);
+      if (!target) return;
+      await updateRoot(rootId, { allowDelete: !target.allowDelete });
+    },
+    [roots, updateRoot]
+  );
+
+  const removeRoot = useCallback(
+    async (rootId: string) => {
+      if (!client) return;
+      const res = await client.removeRoot(rootId);
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        return;
+      }
+      setRoots((prev) => prev.filter((r) => r.id !== rootId));
+      pushNotice('info', 'Removed folder from Hostline allowlist.');
+    },
+    [client, pushNotice]
+  );
+
+  const terminateProcess = useCallback(
+    async (pid: number) => {
+      if (!client) return;
+      const res = await client.terminateProcess(pid);
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        return;
+      }
+      setProcesses((prev) => prev.filter((p) => p.pid !== pid));
+      pushNotice('ok', `Terminated Hostline-managed PID ${pid}.`);
+    },
+    [client, pushNotice]
+  );
+
+  const updatePolicy = useCallback(
+    async (patch: SecurityPolicyPatch) => {
+      if (!client) return false;
+      const res = await client.updateSecurityPolicy(patch);
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        return false;
+      }
+      setPolicy(res.data);
+      const cfg = await client.getConfig();
+      if (cfg.ok) setConfigJson(JSON.stringify(cfg.data, null, 2));
+      pushNotice('ok', 'Security policy updated and saved.');
+      return true;
+    },
+    [client, pushNotice]
+  );
+
+  const updateNetwork = useCallback(
+    async (patch: TunnelConfigPatch) => {
+      if (!client) return;
+      const res = await client.updateTunnelConfig(patch);
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        return;
+      }
+      setNetwork(res.data);
+      pushNotice('ok', 'Network & tunnel configuration saved.');
+    },
+    [client, pushNotice]
+  );
+
+  const startTunnel = useCallback(
+    async (opts?: { provider?: NetworkStatus['tunnelProvider']; customTunnelUrl?: string | null }) => {
+      if (!client) return;
+      pushNotice('info', 'Starting HTTPS tunnel...');
+      const res = await client.startTunnel(opts);
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        const net = await client.getNetworkStatus();
+        if (net.ok) setNetwork(net.data);
+        return;
+      }
+      setNetwork(res.data);
+      setPolicy((prev) => (prev ? { ...prev, remoteTunnelEnabled: res.data.tunnelEnabled } : prev));
+      pushNotice(
+        res.data.tunnelEndpoint ? 'ok' : 'info',
+        res.data.tunnelEndpoint
+          ? `HTTPS tunnel active: ${res.data.tunnelEndpoint}`
+          : 'Tunnel process started; waiting for HTTPS endpoint.'
+      );
+    },
+    [client, pushNotice]
+  );
+
+  const stopTunnel = useCallback(async () => {
+    if (!client) return;
+    const res = await client.stopTunnel();
+    if (!res.ok) {
+      pushNotice('err', res.error.message);
+      return;
+    }
+    setNetwork(res.data);
+    setPolicy((prev) => (prev ? { ...prev, remoteTunnelEnabled: false } : prev));
+    pushNotice('info', 'HTTPS tunnel stopped. Loopback-only mode active.');
+  }, [client, pushNotice]);
+
+  const saveConfigJson = useCallback(
+    async (next: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!client) return { ok: false, error: 'Agent offline' };
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(next) as Record<string, unknown>;
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Invalid JSON syntax' };
+      }
+      const res = await client.saveConfig(parsed);
+      if (!res.ok) {
+        pushNotice('err', res.error.message);
+        return { ok: false, error: res.error.message };
+      }
+      setConfigJson(JSON.stringify(res.data, null, 2));
+      const polRes = await client.getSecurityPolicy();
+      if (polRes.ok) setPolicy(polRes.data);
+      pushNotice('ok', 'Configuration saved to config/agent.json.');
+      return { ok: true };
+    },
+    [client, pushNotice]
+  );
+
   return (
     <LiveAgentContext.Provider
       value={{
@@ -485,22 +748,39 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
         system,
         volumes,
         inventory,
+        roots,
+        network,
+        processes,
         clients,
         tools,
         resources,
         approvals,
         toolCalls,
         policy,
+        configJson,
         audit,
         logs,
         connectionTests,
         decideApproval,
         testClientConnection,
+        createClient,
         updateClientStatus,
         rotateClientToken,
         cancelToolCall,
         openConfigLocation,
         readResource,
+        browseDirectory,
+        addRoot,
+        updateRoot,
+        toggleRootAccess,
+        toggleRootDelete,
+        removeRoot,
+        terminateProcess,
+        updatePolicy,
+        updateNetwork,
+        startTunnel,
+        stopTunnel,
+        saveConfigJson,
         startInventoryScan,
         cancelInventoryScan,
         syncInventory,

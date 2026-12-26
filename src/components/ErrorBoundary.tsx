@@ -44,14 +44,14 @@ export class ErrorBoundary extends React.Component<
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-md bg-accent px-4 py-2 text-xs font-medium text-canvas transition-all duration-150 hover:bg-accent-hover active:scale-[0.99]"
+                className="hl-btn-primary"
               >
                 <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
                 <span>Reload page</span>
               </button>
               <a
                 href="/"
-                className="inline-flex min-h-[40px] items-center justify-center rounded-md border border-line bg-canvas px-4 py-2 text-xs font-medium text-ink transition-colors hover:bg-surface-subtle"
+                className="hl-btn-secondary"
               >
                 Back to home
               </a>

@@ -1,12 +1,17 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
+  Download,
+  ExternalLink,
   FileText,
   FolderOpen,
+  Globe,
   Lock,
+  Plus,
   RefreshCw,
   X,
   XCircle,
@@ -14,9 +19,12 @@ import {
 import type {
   ApprovalRequest,
   ClientConnection,
+  ClientVendor,
   McpConnectionTestResult,
   McpResourceDescriptor,
   McpServerIdentity,
+  McpToolDefinition,
+  NetworkStatus,
   OpenLocationRequest,
 } from '../../../../packages/protocol';
 import { BRAND } from '../../../config/brand';
@@ -29,16 +37,24 @@ export interface McpConnectionsViewProps {
   mode: 'preview' | 'live';
   mcpEndpoint: string;
   identity: McpServerIdentity | null;
+  network?: NetworkStatus | null;
   clients: ClientConnection[];
   resources: McpResourceDescriptor[];
   approvals: ApprovalRequest[];
   connectionTests: Record<string, McpConnectionTestResult>;
   onDecideApproval: (approvalId: string, decision: 'approve' | 'deny', note?: string) => void | Promise<void>;
   onTestClient: (clientId: string) => unknown;
+  onCreateClient?: (input: {
+    displayName: string;
+    vendor: ClientVendor;
+    iconSlug: string;
+    allowedToolCategories: McpToolDefinition['category'][];
+  }) => Promise<{ client: ClientConnection; issuedToken: string } | null>;
   onRotateClientToken?: (clientId: string) => void | Promise<string | null>;
   onUpdateClientStatus?: (clientId: string, status: ClientConnection['status']) => void | Promise<void>;
   onOpenLocation?: (targetId: OpenLocationRequest['targetId']) => void | Promise<unknown>;
   onReadResource?: (uri: string) => Promise<{ mimeType: string; text: string } | null>;
+  onNavigateSecurity?: () => void;
   onSimulateApproval?: () => void;
 }
 
@@ -94,24 +110,40 @@ export function McpConnectionsView({
   mode,
   mcpEndpoint,
   identity,
+  network,
   clients,
   resources,
   approvals,
   connectionTests,
   onDecideApproval,
   onTestClient,
+  onCreateClient,
   onRotateClientToken,
   onUpdateClientStatus,
   onOpenLocation,
   onReadResource,
+  onNavigateSecurity,
   onSimulateApproval,
 }: McpConnectionsViewProps) {
   const [selectedGuideId, setSelectedGuideId] = useState<string>('claude');
   const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>({});
   const [copiedPath, setCopiedPath] = useState(false);
+  const [copiedToken, setCopiedToken] = useState(false);
+  const [copiedEndpoint, setCopiedEndpoint] = useState(false);
   const [activeResourceUri, setActiveResourceUri] = useState<string | null>(null);
   const [resourcePreview, setResourcePreview] = useState<{ mimeType: string; text: string } | null>(null);
-  const [rotatedTokenNotice, setRotatedTokenNotice] = useState<{ clientId: string; token: string } | null>(null);
+  const [rotatedTokenNotice, setRotatedTokenNotice] = useState<{ clientId: string; label?: string; token: string } | null>(null);
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [newClientName, setNewClientName] = useState('');
+  const [newClientVendor, setNewClientVendor] = useState<ClientVendor>('openai');
+  const [newClientCats, setNewClientCats] = useState<McpToolDefinition['category'][]>(['system', 'filesystem', 'search']);
+  const [creatingClient, setCreatingClient] = useState(false);
+
+  const tunnelMcpEndpoint =
+    network?.tunnelEnabled && network.tunnelEndpoint
+      ? `${network.tunnelEndpoint.replace(/\/+$/, '')}/mcp`
+      : null;
+  const activeCopyEndpoint = tunnelMcpEndpoint ?? mcpEndpoint;
 
   const activeGuide = useMemo(
     () => MCP_CLIENT_GUIDES.find((g) => g.id === selectedGuideId) ?? MCP_CLIENT_GUIDES[0],
@@ -138,6 +170,25 @@ export function McpConnectionsView({
     } catch {
       setCopiedPath(false);
     }
+  };
+
+  const handleDownloadSnippet = () => {
+    const ext =
+      activeGuide.snippetLanguage === 'toml'
+        ? 'toml'
+        : activeGuide.snippetLanguage === 'bash'
+          ? 'sh'
+          : 'json';
+    const filename = `hostline-${activeGuide.id}-config.${ext}`;
+    const blob = new Blob([snippet], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleInspectResource = async (uri: string) => {
@@ -205,7 +256,7 @@ export function McpConnectionsView({
   return (
     <div className="space-y-6">
       {/* Header & Server Identity */}
-      <section className="rounded-lg border border-line bg-canvas p-4 sm:p-5">
+      <section data-gsap="hero" className="hl-card rounded-lg border border-line bg-canvas p-4 sm:p-5">
         <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
           <div className="flex items-start gap-3">
             <img
@@ -220,8 +271,8 @@ export function McpConnectionsView({
                 <h1 className="font-display text-lg font-semibold text-ink">
                   {identity?.title ?? 'MCP Connections'}
                 </h1>
-                <span className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                  {mode === 'live' ? 'Live agent' : 'Preview sandbox'}
+                <span className="font-mono text-[11px] text-ink-subtle">
+                  · {mode === 'live' ? 'Live agent' : 'Preview sandbox'}
                 </span>
               </div>
               <p className="mt-1 max-w-2xl text-xs leading-relaxed text-ink-muted">
@@ -229,7 +280,10 @@ export function McpConnectionsView({
                   'Configure ChatGPT, Claude Desktop, Antigravity CLI, Codex CLI, and compatible MCP clients against your authenticated loopback Hostline agent.'}
               </p>
               <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 font-mono text-[11px] text-ink-subtle">
-                <span>Endpoint: {mcpEndpoint}</span>
+                <span>Local Endpoint: {mcpEndpoint}</span>
+                {tunnelMcpEndpoint && (
+                  <span className="text-status-ok">HTTPS Tunnel: {tunnelMcpEndpoint}</span>
+                )}
                 <span>Protocol: {identity?.protocolVersion ?? BRAND.protocolVersion}</span>
                 <span>Version: {identity?.version ?? BRAND.version}</span>
               </div>
@@ -237,11 +291,32 @@ export function McpConnectionsView({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(activeCopyEndpoint);
+                  setCopiedEndpoint(true);
+                  window.setTimeout(() => setCopiedEndpoint(false), 1600);
+                } catch {
+                  setCopiedEndpoint(false);
+                }
+              }}
+              className="hl-btn-secondary hl-btn-sm"
+            >
+              {copiedEndpoint ? <Check className="h-3.5 w-3.5 text-status-ok" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copiedEndpoint ? 'Copied URL' : tunnelMcpEndpoint ? 'Copy HTTPS URL' : 'Copy MCP URL'}</span>
+            </button>
+            <Link to="/web-ai" className="hl-btn-primary hl-btn-sm">
+              <Globe className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Web AI Setup</span>
+              <ExternalLink className="h-3 w-3" />
+            </Link>
             {onOpenLocation && (
               <button
                 type="button"
                 onClick={() => void onOpenLocation('hostline-data')}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+                className="hl-btn-secondary hl-btn-sm"
               >
                 <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Open data folder
@@ -251,7 +326,7 @@ export function McpConnectionsView({
               <button
                 type="button"
                 onClick={onSimulateApproval}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+                className="hl-btn-secondary hl-btn-sm"
               >
                 <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Simulate approval request
@@ -259,17 +334,190 @@ export function McpConnectionsView({
             )}
           </div>
         </div>
+
+        {/* Web AI Bridge & Custom Client Action Strip */}
+        <div className="mt-4 flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-xs text-ink-muted">
+            <span className="font-semibold text-ink">Using ChatGPT Web, Claude Web, or Gemini?</span>{' '}
+            {tunnelMcpEndpoint
+              ? 'HTTPS tunnel is active. Copy your endpoint and client Bearer token directly on the Web AI Setup page.'
+              : 'Local desktop apps work on 127.0.0.1 immediately. For cloud Web AI chats, start an HTTPS tunnel in Security or follow our Web AI wizard.'}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {onNavigateSecurity && (
+              <button
+                type="button"
+                onClick={onNavigateSecurity}
+                className="hl-btn-secondary hl-btn-sm"
+              >
+                {tunnelMcpEndpoint ? 'Manage HTTPS Tunnel' : 'Enable HTTPS Tunnel'}
+              </button>
+            )}
+            {onCreateClient && (
+              <button
+                type="button"
+                onClick={() => setShowCreateForm((prev) => !prev)}
+                className="hl-btn-secondary hl-btn-sm"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add custom AI client</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showCreateForm && onCreateClient && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newClientName.trim() || creatingClient) return;
+              setCreatingClient(true);
+              try {
+                const iconSlug =
+                  newClientVendor === 'openai'
+                    ? 'chatgpt'
+                    : newClientVendor === 'anthropic'
+                      ? 'claude'
+                      : newClientVendor === 'google'
+                        ? 'gemini'
+                        : newClientVendor === 'codex'
+                          ? 'codex'
+                          : 'cursor';
+                const res = await onCreateClient({
+                  displayName: newClientName.trim(),
+                  vendor: newClientVendor,
+                  iconSlug,
+                  allowedToolCategories: newClientCats,
+                });
+                if (res?.issuedToken) {
+                  setRotatedTokenNotice({
+                    clientId: res.client.clientId,
+                    label: res.client.displayName,
+                    token: res.issuedToken,
+                  });
+                  setNewClientName('');
+                  setShowCreateForm(false);
+                }
+              } finally {
+                setCreatingClient(false);
+              }
+            }}
+            className="mt-4 space-y-3 rounded-md border border-line bg-surface p-4 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-ink">Create scoped Bearer token for a Web AI or custom client</p>
+              <button
+                type="button"
+                onClick={() => setShowCreateForm(false)}
+                className="text-ink-subtle hover:text-ink"
+                aria-label="Close create client form"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <input
+                type="text"
+                required
+                value={newClientName}
+                onChange={(e) => setNewClientName(e.target.value)}
+                placeholder="e.g. ChatGPT Web Connector"
+                className="rounded-md border border-line bg-canvas px-3 py-2 text-xs text-ink sm:col-span-2"
+              />
+              <select
+                value={newClientVendor}
+                onChange={(e) => setNewClientVendor(e.target.value as ClientVendor)}
+                aria-label="Client platform"
+                className="rounded-md border border-line bg-canvas px-3 py-2 text-xs text-ink"
+              >
+                <option value="openai">ChatGPT / OpenAI</option>
+                <option value="anthropic">Claude / Anthropic</option>
+                <option value="google">Gemini / Google</option>
+                <option value="codex">Codex CLI</option>
+                <option value="custom">Custom IDE / MCP App</option>
+              </select>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-[11px] text-ink-subtle">Allowed scopes:</span>
+                {(['system', 'filesystem', 'search', 'terminal', 'process'] as const).map((cat) => {
+                  const checked = newClientCats.includes(cat);
+                  return (
+                    <label key={cat} className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-ink">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setNewClientCats((prev) =>
+                            prev.includes(cat) ? prev.filter((item) => item !== cat) : [...prev, cat]
+                          )
+                        }
+                      />
+                      <span className="font-mono">{cat}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <button
+                type="submit"
+                disabled={creatingClient || !newClientName.trim()}
+                className="hl-btn-primary hl-btn-sm"
+              >
+                {creatingClient ? 'Issuing token...' : 'Create client & issue token'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {rotatedTokenNotice && (
+          <div className="mt-4 rounded-md border border-line-strong bg-surface p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-ink">
+                New client Bearer token {rotatedTokenNotice.label ? `(${rotatedTokenNotice.label})` : ''} — copy now (shown once):
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(rotatedTokenNotice.token);
+                      setCopiedToken(true);
+                      window.setTimeout(() => setCopiedToken(false), 1800);
+                    } catch {
+                      setCopiedToken(false);
+                    }
+                  }}
+                  className="hl-btn-primary hl-btn-sm"
+                >
+                  {copiedToken ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copiedToken ? 'Copied token' : 'Copy token'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRotatedTokenNotice(null)}
+                  className="text-ink-subtle hover:text-ink"
+                  aria-label="Dismiss token notice"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            <pre className="hl-scroll mt-2 overflow-x-auto rounded border border-line bg-canvas px-3 py-2 font-mono text-[11px] text-ink">
+              {rotatedTokenNotice.token}
+            </pre>
+          </div>
+        )}
       </section>
 
       {/* Live Approval Queue */}
-      <section className="rounded-lg border border-line bg-canvas">
+      <section data-gsap="reveal" className="hl-card rounded-lg border border-line bg-canvas">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 sm:px-5">
           <div className="flex items-center gap-2">
             <Lock className="h-4 w-4 text-ink-muted" strokeWidth={1.75} />
             <h2 className="font-display text-sm font-semibold text-ink">Permission approval queue</h2>
             {pendingApprovals.length > 0 && (
-              <span className="rounded bg-accent px-1.5 py-0.5 font-mono text-[10px] font-medium text-canvas">
-                {pendingApprovals.length} pending
+              <span className="font-mono text-[11px] font-medium text-status-warn">
+                · {pendingApprovals.length} pending
               </span>
             )}
           </div>
@@ -352,7 +600,7 @@ export function McpConnectionsView({
                       onClick={() =>
                         void onDecideApproval(req.approvalId, 'deny', approvalNotes[req.approvalId])
                       }
-                      className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+                      className="hl-btn-secondary hl-btn-sm"
                     >
                       <XCircle className="h-3.5 w-3.5" strokeWidth={1.75} />
                       Deny
@@ -362,7 +610,7 @@ export function McpConnectionsView({
                       onClick={() =>
                         void onDecideApproval(req.approvalId, 'approve', approvalNotes[req.approvalId])
                       }
-                      className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-canvas hover:bg-accent-hover whitespace-nowrap"
+                      className="hl-btn-primary hl-btn-sm"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                       Approve once
@@ -405,7 +653,7 @@ export function McpConnectionsView({
       </section>
 
       {/* Client Configuration Centre */}
-      <section className="overflow-hidden rounded-lg border border-line bg-canvas">
+      <section data-gsap="reveal" className="hl-card overflow-hidden rounded-lg border border-line bg-canvas">
         <div className="border-b border-line px-4 py-3 sm:px-5">
           <h2 className="font-display text-sm font-semibold text-ink">Client configuration guides</h2>
           <p className="mt-0.5 text-xs text-ink-muted">
@@ -414,7 +662,7 @@ export function McpConnectionsView({
         </div>
 
         {/* Client selector tabs */}
-        <div className="hl-scroll flex gap-1 overflow-x-auto border-b border-line bg-surface-subtle px-3 py-2 sm:px-5">
+        <div className="hl-scroll flex gap-1.5 overflow-x-auto border-b border-line bg-surface-subtle px-3 py-2 sm:px-5">
           {MCP_CLIENT_GUIDES.map((guide) => {
             const active = guide.id === activeGuide.id;
             return (
@@ -422,10 +670,10 @@ export function McpConnectionsView({
                 key={guide.id}
                 type="button"
                 onClick={() => setSelectedGuideId(guide.id)}
-                className={`inline-flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex shrink-0 items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-medium transition-all duration-150 whitespace-nowrap ${
                   active
-                    ? 'bg-accent text-canvas'
-                    : 'text-ink-muted hover:bg-canvas hover:text-ink'
+                    ? 'border-line-strong bg-canvas text-ink shadow-xs'
+                    : 'border-transparent text-ink-muted hover:border-line hover:bg-canvas/70 hover:text-ink'
                 }`}
               >
                 <ServiceIcon name={guide.iconSlug} size={15} />
@@ -467,7 +715,7 @@ export function McpConnectionsView({
                 <button
                   type="button"
                   onClick={() => void onTestClient(matchedClient.clientId)}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-canvas hover:bg-accent-hover whitespace-nowrap"
+                  className="hl-btn-primary hl-btn-sm"
                 >
                   <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
                   Test & discover tools
@@ -476,7 +724,7 @@ export function McpConnectionsView({
                   <button
                     type="button"
                     onClick={() => void onUpdateClientStatus(matchedClient.clientId, 'idle')}
-                    className="rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+                    className="hl-btn-secondary hl-btn-sm"
                   >
                     Reconnect
                   </button>
@@ -486,9 +734,9 @@ export function McpConnectionsView({
                     type="button"
                     onClick={async () => {
                       const next = await onRotateClientToken(matchedClient.clientId);
-                      if (next) setRotatedTokenNotice({ clientId: matchedClient.clientId, token: next });
+                      if (next) setRotatedTokenNotice({ clientId: matchedClient.clientId, label: matchedClient.displayName, token: next });
                     }}
-                    className="rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+                    className="hl-btn-secondary hl-btn-sm"
                   >
                     Rotate token
                   </button>
@@ -497,25 +745,72 @@ export function McpConnectionsView({
             )}
           </div>
 
-          {/* Newly rotated token (shown once in memory) */}
-          {rotatedTokenNotice && matchedClient?.clientId === rotatedTokenNotice.clientId && (
-            <div className="rounded-md border border-line-strong bg-surface p-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-ink">
-                  New scoped token (copy now — shown once):
+          {clients.length > 0 && (
+            <div className="rounded-md border border-line bg-surface p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-ink">
+                  Registered Client Credentials ({clients.length})
+                </p>
+                <span className="text-[11px] text-ink-subtle">
+                  Scoped tokens are independent per AI app
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setRotatedTokenNotice(null)}
-                  className="text-ink-subtle hover:text-ink"
-                  aria-label="Dismiss token notice"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
               </div>
-              <pre className="hl-scroll mt-2 overflow-x-auto rounded border border-line bg-canvas px-3 py-2 font-mono text-[11px] text-ink">
-                {rotatedTokenNotice.token}
-              </pre>
+              <div className="mt-2.5 divide-y divide-line">
+                {clients.map((c) => (
+                  <div
+                    key={c.clientId}
+                    className="flex flex-col gap-2 py-2 text-xs sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <ServiceIcon name={c.iconSlug} size={16} />
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-ink">{c.displayName}</p>
+                        <p className="truncate font-mono text-[10px] text-ink-subtle">
+                          {c.tokenFingerprint} · {c.allowedToolCategories.join(', ')} · {c.totalCalls} calls
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <span className={`rounded border px-2 py-0.5 font-mono text-[10px] ${statusClasses(c.status)}`}>
+                        {c.status}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void onTestClient(c.clientId)}
+                        className="hl-btn-secondary hl-btn-sm"
+                      >
+                        Test
+                      </button>
+                      {onRotateClientToken && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const next = await onRotateClientToken(c.clientId);
+                            if (next) setRotatedTokenNotice({ clientId: c.clientId, label: c.displayName, token: next });
+                          }}
+                          className="hl-btn-secondary hl-btn-sm"
+                        >
+                          Rotate
+                        </button>
+                      )}
+                      {onUpdateClientStatus && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onUpdateClientStatus(
+                              c.clientId,
+                              c.status === 'paused' || c.status === 'revoked' ? 'idle' : 'paused'
+                            )
+                          }
+                          className="hl-btn-secondary hl-btn-sm"
+                        >
+                          {c.status === 'paused' || c.status === 'revoked' ? 'Enable' : 'Pause'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -573,8 +868,9 @@ export function McpConnectionsView({
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  data-cursor="copy"
                   onClick={() => void handleCopyPath()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+                  className="hl-btn-secondary hl-btn-sm"
                 >
                   {copiedPath ? <Check className="h-3.5 w-3.5 text-status-ok" /> : <Copy className="h-3.5 w-3.5" />}
                   {copiedPath ? 'Copied' : 'Copy path'}
@@ -583,7 +879,7 @@ export function McpConnectionsView({
                   <button
                     type="button"
                     onClick={() => void onOpenLocation(activeGuide.openTargetId!)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+                    className="hl-btn-secondary hl-btn-sm"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                     Open location
@@ -593,12 +889,25 @@ export function McpConnectionsView({
             </div>
           </div>
 
-          {/* Copyable config snippet */}
-          <CodeBlock
-            code={snippet}
-            label={activeGuide.snippetLabel}
-            language={activeGuide.snippetLanguage}
-          />
+          {/* Copyable / downloadable config snippet */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-ink">Ready-to-use client configuration</span>
+              <button
+                type="button"
+                onClick={handleDownloadSnippet}
+                className="hl-btn-secondary hl-btn-sm"
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Download config file</span>
+              </button>
+            </div>
+            <CodeBlock
+              code={snippet}
+              label={activeGuide.snippetLabel}
+              language={activeGuide.snippetLanguage}
+            />
+          </div>
 
           {/* Steps & troubleshooting */}
           <div className="grid gap-4 lg:grid-cols-2">
@@ -630,8 +939,8 @@ export function McpConnectionsView({
       </section>
 
       {/* MCP Resources & Interactive Setup Walkthrough */}
-      <section className="grid gap-6 lg:grid-cols-2">
-        <div className="rounded-lg border border-line bg-canvas">
+      <section data-gsap="stagger-group" className="grid gap-6 lg:grid-cols-2">
+        <div data-gsap="stagger-item" className="hl-card rounded-lg border border-line bg-canvas">
           <div className="border-b border-line px-4 py-3 sm:px-5">
             <h2 className="font-display text-sm font-semibold text-ink">
               Exposed MCP resources & walkthroughs
@@ -651,7 +960,7 @@ export function McpConnectionsView({
                 <button
                   type="button"
                   onClick={() => void handleInspectResource(res.uri)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+                  className="hl-btn-secondary hl-btn-sm shrink-0"
                 >
                   <FileText className="h-3.5 w-3.5" />
                   Inspect
@@ -683,7 +992,7 @@ export function McpConnectionsView({
         </div>
 
         {/* Platform capability honesty table */}
-        <div className="overflow-hidden rounded-lg border border-line bg-canvas">
+        <div data-gsap="stagger-item" className="hl-card overflow-hidden rounded-lg border border-line bg-canvas">
           <div className="border-b border-line px-4 py-3 sm:px-5">
             <h2 className="font-display text-sm font-semibold text-ink">
               Client presentation capabilities
@@ -737,11 +1046,13 @@ export function McpConnectionsView({
 export function McpConnectionsSection() {
   const {
     clients,
+    network,
     approvals,
     connectionTests,
     decideApproval,
     simulateApprovalRequest,
     testClientConnection,
+    createClient,
     rotateClientToken,
     updateClientStatus,
     pushNotice,
@@ -752,12 +1063,14 @@ export function McpConnectionsSection() {
       mode="preview"
       mcpEndpoint={`http://${BRAND.loopbackHost}:${BRAND.defaultPort}/mcp`}
       identity={null}
+      network={network}
       clients={clients}
       resources={PREVIEW_RESOURCES}
       approvals={approvals}
       connectionTests={connectionTests}
       onDecideApproval={decideApproval}
       onTestClient={testClientConnection}
+      onCreateClient={createClient}
       onRotateClientToken={rotateClientToken}
       onUpdateClientStatus={updateClientStatus}
       onSimulateApproval={simulateApprovalRequest}

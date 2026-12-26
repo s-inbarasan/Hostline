@@ -4,6 +4,7 @@ Local-first Windows desktop orchestration connecting ChatGPT, Claude, Codex, Ant
 
 - **Official Website:** https://hostline.vercel.app/
 - **Repository:** https://github.com/s-inbarasan/Hostline
+- **Support:** https://buymeacoffee.com/inbarasan
 - **Version:** `0.5.0` (MCP Streamable HTTP `2025-11-05`)
 
 > **Release status:** This repository delivers the Hostline web frontend, technical documentation, self-contained Windows `hostline-setup.bat` bootstrapper and `hostline-uninstall.bat` (`v0.5.0`), safe Windows PowerShell lifecycle helper (`agent/hostline-lifecycle.ps1`), hardened zero-dependency local Node.js MCP agent (`agent/hostline-agent.mjs`), live authenticated loopback console (`/live`), 21-test automated MCP & adversarial security suite (`npm run test:mcp`), GitHub Actions CI matrix (`.github/workflows/ci.yml`), typed protocol contracts (`/packages/protocol`), localhost HTTP/SSE adapter (`/packages/agent-stub`), and an isolated `/html-dev` sample dashboard preview. A code-signed native Windows installer executable is not yet published.

@@ -179,6 +179,47 @@ bearer_token_env_var = "HOSTLINE_CODEX_TOKEN"
 # Store the codex-cli token from runtime-credentials.json in HOSTLINE_CODEX_TOKEN.`,
   },
   {
+    id: 'gemini',
+    label: 'Gemini CLI & Web',
+    iconSlug: 'gemini',
+    transportLabel: 'Streamable HTTP (Gemini CLI / Antigravity)',
+    configLocationWindows: '%USERPROFILE%\\.gemini\\settings.json',
+    configLocationMacLinux: '~/.gemini/settings.json',
+    openTargetId: 'hostline-data',
+    supportsCustomIcons: false,
+    supportsMcpResources: true,
+    supportsInteractiveApps: false,
+    platformLimitation:
+      'Consumer gemini.google.com does not expose an external custom HTTP MCP URL form yet. Connect directly from Gemini CLI (~/.gemini/settings.json) or Antigravity CLI over loopback with zero cloud tunnel required.',
+    steps: [
+      'Start Hostline locally (`npm run agent` or Desktop Controller option 1).',
+      'Copy a client Bearer token from Desktop Controller option 8 (`--reveal-vault`).',
+      'Add the `hostline` entry below to `%USERPROFILE%\\.gemini\\settings.json`.',
+      'Run `/mcp` inside Gemini CLI and test `sys.snapshot` or `fs.list_directory`.',
+    ],
+    troubleshooting: [
+      'Verify `httpUrl` points to `http://127.0.0.1:48721/mcp` for local Gemini CLI sessions.',
+      'If using a remote bridge, use the dedicated `/web-ai` wizard to configure an HTTPS tunnel URL.',
+    ],
+    snippetLabel: '~/.gemini/settings.json',
+    snippetLanguage: 'json',
+    buildSnippet: (endpoint) =>
+      JSON.stringify(
+        {
+          mcpServers: {
+            hostline: {
+              httpUrl: endpoint,
+              headers: {
+                Authorization: 'Bearer <GEMINI_CLI_TOKEN_FROM_VAULT>',
+              },
+            },
+          },
+        },
+        null,
+        2
+      ),
+  },
+  {
     id: 'generic',
     label: 'Generic MCP Client',
     iconSlug: 'cursor',

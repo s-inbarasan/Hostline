@@ -98,12 +98,14 @@ echo     6. Update Hostline
 echo     7. View Installation Status
 echo     8. Open Logs and Diagnostics
 echo     9. Uninstall Hostline
+echo     T. Web AI HTTPS Tunnel (ChatGPT / Claude Web via cloudflared^)
+echo     W. Open Web AI Setup Page (Copy Connector Values^)
 echo     0. Exit
 echo   ----------------------------------------------------------------------
 echo.
 
 set "HL_CHOICE="
-set /p "HL_CHOICE=  Select an option [0-9]: "
+set /p "HL_CHOICE=  Select an option [0-9, T, W]: "
 
 if "%HL_CHOICE%"=="1" goto :opt_start
 if "%HL_CHOICE%"=="2" goto :opt_stop
@@ -114,10 +116,12 @@ if "%HL_CHOICE%"=="6" goto :opt_update
 if "%HL_CHOICE%"=="7" goto :opt_status
 if "%HL_CHOICE%"=="8" goto :opt_logs
 if "%HL_CHOICE%"=="9" goto :opt_uninstall
+if /i "%HL_CHOICE%"=="T" goto :opt_tunnel
+if /i "%HL_CHOICE%"=="W" goto :opt_web_ai
 if "%HL_CHOICE%"=="0" goto :exit_ctrl
 
 echo.
-echo   [WARN] Invalid choice "%HL_CHOICE%". Enter a number from 0 to 9.
+echo   [WARN] Invalid choice "%HL_CHOICE%". Enter 0-9, T, or W.
 pause
 goto :menu_loop
 
@@ -449,6 +453,64 @@ if exist "%HL_INSTALL_DIR%\hostline-uninstall.bat" (
 )
 goto :menu_loop
 
+:opt_tunnel
+echo.
+echo   +--------------------------------------------------------------------+
+echo   ^|  Web AI HTTPS Tunnel Bridge (cloudflared - Opt-In)                 ^|
+echo   +--------------------------------------------------------------------+
+echo.
+echo   Loopback Hostline stays bound strictly to 127.0.0.1:%HL_PORT%.
+echo   Enabling a Cloudflare Quick Tunnel creates a temporary HTTPS URL
+echo   strictly for /mcp with Bearer token auth required (operator routes
+echo   remain blocked remotely^).
+echo.
+call :refresh_status
+if not "%HL_IS_RUNNING%"=="1" (
+    echo   [INFO] Start Hostline (option 1^) first so the local MCP bridge is listening.
+    pause
+    goto :menu_loop
+)
+echo     [1] Start Cloudflare Quick Tunnel (cloudflared^)
+echo     [2] Stop active HTTPS Tunnel
+echo     [3] Open Web AI Setup Page (ChatGPT / Claude / Gemini^)
+echo     [0] Back to main menu
+echo.
+set "HL_TUN_OPT="
+set /p "HL_TUN_OPT=  Choose [0-3]: "
+if "%HL_TUN_OPT%"=="1" (
+    where cloudflared >nul 2>&1
+    if errorlevel 1 (
+        echo   [INFO] cloudflared was not found on PATH.
+        where winget >nul 2>&1
+        if not errorlevel 1 (
+            call :ask_yes_no "  Install Cloudflare.cloudflared via winget?" HL_CF_OK
+            if "%HL_CF_OK%"=="1" winget install --id Cloudflare.cloudflared -e --accept-source-agreements --accept-package-agreements
+        )
+    )
+    powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; $vRaw = & node (Join-Path $env:HL_SOURCE_DIR 'agent\hostline-agent.mjs') --data-dir $env:HL_INSTALL_DIR --reveal-vault 2>$null | Out-String; if (-not $vRaw) { throw 'Could not unseal DPAPI vault for operator auth.' }; $creds = $vRaw | ConvertFrom-Json; $hdrs = @{ Authorization = ('Bearer ' + $creds.operatorToken); 'X-Hostline-CSRF' = $creds.csrfToken; 'Content-Type' = 'application/json' }; $url = 'http://127.0.0.1:' + $env:HL_PORT + '/api/v1/network/tunnel/start'; $body = @{ provider = 'cloudflared-quick' } | ConvertTo-Json -Compress; $resp = Invoke-RestMethod -Uri $url -Method Post -Headers $hdrs -Body $body -TimeoutSec 20; if ($resp.ok -and $resp.data.tunnelEndpoint) { Write-Output ('  [OK] HTTPS Tunnel ready: ' + $resp.data.tunnelEndpoint + '/mcp'); Write-Output '  Paste that URL + a Client Bearer Token into https://hostline.vercel.app/web-ai' } else { Write-Output '  [WARN] Tunnel started; check Live Dashboard Network panel for endpoint.' } } catch { Write-Output ('  [ERROR] ' + $_.Exception.Message) }"
+    echo.
+    pause
+    goto :menu_loop
+)
+if "%HL_TUN_OPT%"=="2" (
+    powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; $vRaw = & node (Join-Path $env:HL_SOURCE_DIR 'agent\hostline-agent.mjs') --data-dir $env:HL_INSTALL_DIR --reveal-vault 2>$null | Out-String; if (-not $vRaw) { throw 'Could not unseal DPAPI vault for operator auth.' }; $creds = $vRaw | ConvertFrom-Json; $hdrs = @{ Authorization = ('Bearer ' + $creds.operatorToken); 'X-Hostline-CSRF' = $creds.csrfToken }; $url = 'http://127.0.0.1:' + $env:HL_PORT + '/api/v1/network/tunnel/stop'; $resp = Invoke-RestMethod -Uri $url -Method Post -Headers $hdrs -TimeoutSec 15; Write-Output '  [OK] HTTPS tunnel stopped. Loopback-only mode active.' } catch { Write-Output ('  [ERROR] ' + $_.Exception.Message) }"
+    echo.
+    pause
+    goto :menu_loop
+)
+if "%HL_TUN_OPT%"=="3" goto :opt_web_ai
+goto :menu_loop
+
+:opt_web_ai
+echo.
+set "HL_WEB_AI_URL=https://hostline.vercel.app/web-ai"
+echo   Opening %HL_WEB_AI_URL% ...
+powershell.exe -NoProfile -Command "$u=$env:HL_WEB_AI_URL; try { Start-Process -FilePath $u; exit 0 } catch { exit 1 }"
+if errorlevel 1 echo   Open manually: %HL_WEB_AI_URL%
+echo.
+pause
+goto :menu_loop
+
 :exit_ctrl
 echo.
 endlocal
@@ -490,6 +552,7 @@ exit /b 0
 set "HL_IS_RUNNING=0"
 set "HL_STATUS_TEXT=Stopped"
 set "HL_NODE_VER="
+call :refresh_node_path
 for /f "usebackq tokens=*" %%n in (`node -v 2^>nul`) do set "HL_NODE_VER=%%n"
 if defined HL_NODE_VER set "HL_NODE_VER=%HL_NODE_VER:v=%"
 if exist "%HL_LIFECYCLE_PS1%" (
@@ -502,7 +565,14 @@ if exist "%HL_LIFECYCLE_PS1%" (
 )
 exit /b 0
 
+:refresh_node_path
+where node >nul 2>&1
+if not errorlevel 1 exit /b 0
+for /f "usebackq tokens=*" %%p in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $m=[Environment]::GetEnvironmentVariable('Path','Machine'); $u=[Environment]::GetEnvironmentVariable('Path','User'); $extra=@((Join-Path $env:ProgramFiles 'nodejs'),(Join-Path $env:LOCALAPPDATA 'Programs\nodejs'),(Join-Path $env:USERPROFILE 'scoop\apps\nodejs\current')) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }; Write-Output (($extra + @($m,$u) | Where-Object { $_ }) -join ';')" 2^>nul`) do set "PATH=%%p;%PATH%"
+exit /b 0
+
 :verify_prereqs
+call :refresh_node_path
 where node >nul 2>&1
 if errorlevel 1 (
     echo   [ERROR] Node.js 20+ LTS is not on PATH.

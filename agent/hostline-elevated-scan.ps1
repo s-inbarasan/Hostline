@@ -8,7 +8,9 @@
 #>
 param(
   [Parameter(Mandatory = $true)]
-  [string]$OutFile
+  [string]$OutFile,
+
+  [string[]]$ExtraRoots = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,5 +29,19 @@ $argList = @(
   '-OutFile', ('"' + $OutFile + '"')
 )
 
-$proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs -Wait -PassThru -WindowStyle Hidden
-exit $proc.ExitCode
+foreach ($er in $ExtraRoots) {
+  if (-not [string]::IsNullOrWhiteSpace($er)) {
+    $argList += @('-ExtraRoots', ('"' + $er + '"'))
+  }
+}
+
+try {
+  $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs -Wait -PassThru -WindowStyle Hidden
+  exit $proc.ExitCode
+} catch [System.ComponentModel.Win32Exception] {
+  if ($_.Exception.NativeErrorCode -eq 1223) {
+    Write-Output 'Windows UAC prompt was declined by user. Continuing without elevation.'
+    exit 1223
+  }
+  throw
+}

@@ -1,63 +1,70 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, Check, FileCode, HardDrive, Info, Loader2, Terminal } from 'lucide-react';
 import { BRAND } from '../config/brand';
 import { ServiceIcon } from '../components/ServiceIcon';
+import { WindowsMark } from '../components/WindowsMark';
 import { CodeBlock } from '../components/CodeBlock';
+import { useGsapMotion } from '../utils/gsapMotion';
+
+const QUICK_STEPS = [
+  {
+    num: '1',
+    title: 'Download the setup file',
+    detail: `Click the blue Download button below to save ${BRAND.installerFilename} to your Downloads folder.`,
+  },
+  {
+    num: '2',
+    title: 'Double-click to inspect your PC',
+    detail: 'Windows opens a simple console window showing where Hostline will install and checking if Node.js 20+ is installed.',
+  },
+  {
+    num: '3',
+    title: 'Confirm & open from Desktop',
+    detail: 'Type yes when ready. Hostline installs once, seals keys with Windows DPAPI, and creates a Hostline shortcut on your Desktop.',
+  },
+];
 
 const LIFECYCLE_STAGES = [
-  { step: '01', stage: 'Download one-time setup', detail: `Saves ${BRAND.installerFilename} locally without executing anything from the browser.`, mode: 'Included' },
-  { step: '02', stage: 'Inspect Windows & arch', detail: 'Validates Windows 10 22H2+ / Windows 11 on x64 or arm64 with PowerShell 5.1+.', mode: 'Included' },
-  { step: '03', stage: 'Adaptive path discovery', detail: 'Probes LocalAppData -> AppData -> UserProfile -> Documents, rejecting reparse points.', mode: 'Included' },
-  { step: '04', stage: 'Detect Node.js & tools', detail: 'Checks Node.js >= 20, npm, Bun, Git, and winget; offers winget LTS install only if missing.', mode: 'Included' },
-  { step: '05', stage: 'Explicit confirmation', detail: 'Reviews exact target paths, loopback port, and exits cleanly unless user approves.', mode: 'Included' },
-  { step: '06', stage: 'Download & verify SHA-256', detail: 'Fetches pinned release ZIP and enforces SHA-256 checksum & Zip-Slip validation.', mode: 'Included' },
-  { step: '07', stage: 'Frozen install & checks', detail: 'Runs frozen-lockfile install, MCP integration suite, TypeScript checks, and production build.', mode: 'Included' },
-  { step: '08', stage: 'Automatic rollback guard', detail: 'Restores previous working source automatically if any post-promotion step fails.', mode: 'Included' },
-  { step: '09', stage: 'DPAPI secret vault', detail: 'Seals operator & per-client tokens in vault.dpapi.json without plaintext duplicates.', mode: 'Included' },
-  { step: '10', stage: 'Permanent Controller setup', detail: 'Installs hostline-controller.bat, hostline-uninstall.bat, and official hostline.ico.', mode: 'Included' },
-  { step: '11', stage: 'Desktop "Hostline" shortcut', detail: 'Creates a single idempotent Desktop shortcut pointing to hostline-controller.bat.', mode: 'Included' },
-  { step: '12', stage: 'Controller & Scan & Sync', detail: 'Start/stop agent, run 12-step verified updates, or Scan & Sync tools across drives anytime.', mode: 'Included' },
+  { step: '01', stage: 'Save the installer', detail: `Downloads ${BRAND.installerFilename} cleanly without making browser or system changes.`, mode: 'Step 1' },
+  { step: '02', stage: 'Check Windows & PowerShell', detail: 'Confirms Windows 10 (22H2+) or Windows 11 with built-in PowerShell.', mode: 'Auto' },
+  { step: '03', stage: 'Pick a safe user folder', detail: 'Automatically tests LocalAppData, AppData, UserProfile, and Documents until it finds a writable location.', mode: 'Auto' },
+  { step: '04', stage: 'Check Node.js & tools', detail: 'Looks for Node.js 20+, npm, Git, and winget; offers a guided winget install only if Node.js is missing.', mode: 'Auto' },
+  { step: '05', stage: 'Ask before changing anything', detail: 'Lists the exact folder and localhost port (48721) and waits for you to type yes.', mode: 'Approval' },
+  { step: '06', stage: 'Verify downloaded files', detail: 'Downloads the release archive and checks file integrity before extracting.', mode: 'Safe' },
+  { step: '07', stage: 'Build & run quick checks', detail: 'Installs packages and runs self-checks automatically to make sure the agent works cleanly.', mode: 'Verified' },
+  { step: '08', stage: 'Automatic safety rollback', detail: 'If anything fails while updating, Hostline automatically restores your previous working copy.', mode: 'Safety' },
+  { step: '09', stage: 'Encrypt local keys', detail: 'Locks all tokens inside vault.dpapi.json using Windows DPAPI encryption.', mode: 'Private' },
+  { step: '10', stage: 'Create Desktop shortcut', detail: 'Adds a permanent Hostline shortcut on your Desktop so you never have to re-download.', mode: 'One-time' },
 ];
 
 const SAMPLE_DISCOVERY_LOG = `  +--------------------------------------------------------------------+
   |  Hostline One-Time Windows Setup                          v0.5.0  |
-  |  Permanent Desktop Controller, SHA-256 verification, rollback      |
+  |  Permanent Desktop Controller, integrity check, auto rollback      |
   +--------------------------------------------------------------------+
 
-  [1/8] Inspecting Windows, install paths, download tools, and dependencies
+  [1/8] Checking Windows, safe install folders, and required tools
   ----------------------------------------------------------------------
-    System         : Microsoft Windows 11 Pro (Build 26100, x64)
-    Session mode   : Standard user (recommended)
-    PowerShell     : OK            5.1.26100
-    curl.exe       : OK            8.9.1
-    Downloader     : curl.exe
+    System         : Microsoft Windows 11 Pro (x64)
+    PowerShell     : OK
+    Node.js        : OK (22.12.0)
+    Port 48721     : Free and ready
 
-    Node.js        : OK            22.12.0 (satisfies >= 20.0.0)
-    npm            : OK            10.9.0
-    Bun            : OK            1.2.4
-    winget         : OK            1.9.25200
-    Git            : OK            2.47.1
+  Install folder check:
+    - LocalAppData : Ready (C:\\Users\\alex\\AppData\\Local\\Hostline)
 
-    [OK] TCP port 48721 is currently free.
-
-  Install location discovery (read-only):
-    - LocalAppData : ELIGIBLE (C:\\Users\\m.henderson\\AppData\\Local\\Hostline)
-    - AppData      : ELIGIBLE (C:\\Users\\m.henderson\\AppData\\Roaming\\Hostline)
-    - UserProfile  : ELIGIBLE (C:\\Users\\m.henderson\\Hostline)
-    - Documents    : ELIGIBLE (C:\\Users\\m.henderson\\Documents\\Hostline)
-
-  [3/8] Review planned installation actions
+  [3/8] Summary before making changes
   ----------------------------------------------------------------------
-    Release ref     : v0.5.0 (tag)
-    Install mode    : FRESH installation (adaptive write-verified selection)
-    Controller      : C:\\Users\\m.henderson\\AppData\\Local\\Hostline\\hostline-controller.bat
-    Desktop link    : Hostline.lnk (with official Hostline icon)
-    Loopback URL    : http://127.0.0.1:48721
+    Install folder : C:\\Users\\alex\\AppData\\Local\\Hostline
+    Desktop icon   : Hostline (opens dashboard & agent menu)
+    Local web UI   : http://127.0.0.1:48721
 
-  Proceed with directory verification, download, SHA-256 check, and setup? [yes/no]: _`;
+  Proceed with setup? [yes/no]: _`;
 
 export function DownloadPage() {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  useGsapMotion(containerRef, []);
+
   const [downloadState, setDownloadState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [downloadedFile, setDownloadedFile] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -96,35 +103,39 @@ export function DownloadPage() {
   };
 
   return (
-    <div className="bg-canvas text-ink">
+    <div ref={containerRef} className="bg-canvas text-ink">
       {/* Header */}
       <section className="border-b border-line py-10 sm:py-16">
-        <div className="mx-auto grid max-w-6xl gap-8 px-4 sm:gap-10 sm:px-6 lg:grid-cols-12">
+
+        <div className="hl-shell grid gap-8 sm:gap-10 lg:grid-cols-12">
           <div className="lg:col-span-7">
-            <div className="flex items-center gap-2 text-xs text-ink-muted">
-              <ServiceIcon name="windows" size={16} />
-              <span>Windows 10 (22H2+) &amp; Windows 11 · x64 / arm64</span>
-            </div>
-            <h1 className="mt-4 font-display text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
+            <h1
+              data-gsap="hero"
+              className="font-display text-3xl font-medium tracking-tight text-ink sm:text-4xl lg:text-5xl"
+            >
               Download {BRAND.name} for Windows
             </h1>
-            <p className="mt-4 max-w-xl text-sm leading-relaxed text-ink-muted sm:text-base">
-              Start with the single readable batch bootstrapper. It performs environment discovery,
-              reports exact port and volume metadata, and asks for explicit confirmation before
-              making any local changes.
+            <p
+              data-gsap="hero"
+              className="mt-4 max-w-xl text-sm leading-relaxed text-ink-muted sm:text-base"
+            >
+              Run a single plain-text setup script. It inspects your Windows environment, prints target paths and port bindings, and waits for confirmation before changing files.
             </p>
 
-            <div className="mt-7 flex flex-col gap-2.5 sm:mt-8 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+            <div
+              data-gsap="hero"
+              className="mt-7 grid grid-cols-2 gap-2.5 sm:mt-8 sm:flex sm:flex-wrap sm:items-center sm:gap-3"
+            >
               <button
                 type="button"
                 disabled={downloadState === 'loading'}
                 onClick={() => void triggerDownload(BRAND.installerPath, BRAND.installerFilename)}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-transparent bg-ink px-5 py-2.5 text-sm font-medium text-canvas shadow-sm transition-all duration-150 hover:opacity-90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong disabled:opacity-70 whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto dark:border-line-strong dark:bg-surface-subtle dark:text-ink dark:hover:bg-[#232730]"
+                className="hl-btn-download col-span-2 w-full sm:w-auto"
               >
                 {downloadState === 'loading' && downloadedFile === BRAND.installerFilename ? (
                   <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
                 ) : (
-                  <ServiceIcon name="windows" size={16} />
+                  <WindowsMark size={15} />
                 )}
                 <span>
                   {downloadState === 'loading' && downloadedFile === BRAND.installerFilename
@@ -136,26 +147,26 @@ export function DownloadPage() {
                 type="button"
                 disabled={downloadState === 'loading'}
                 onClick={() => void triggerDownload(BRAND.uninstallerPath, BRAND.uninstallerFilename)}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas px-4 py-2.5 text-sm font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface active:scale-[0.98] disabled:opacity-60 whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
+                className="hl-btn-secondary w-full px-3 sm:w-auto sm:px-[1.15rem]"
               >
-                <FileCode className="h-4 w-4 text-ink-muted" strokeWidth={1.75} />
-                <span>Uninstaller script</span>
+                <FileCode className="h-4 w-4 shrink-0 text-ink-muted" strokeWidth={1.75} />
+                <span>Uninstaller</span>
               </button>
               <button
                 type="button"
                 disabled={downloadState === 'loading'}
                 onClick={() => void triggerDownload(BRAND.assets.windowsIco, 'hostline.ico')}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas px-4 py-2.5 text-sm font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface active:scale-[0.98] disabled:opacity-60 whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
+                className="hl-btn-secondary w-full px-3 sm:w-auto sm:px-[1.15rem]"
               >
-                <HardDrive className="h-4 w-4 text-ink-muted" strokeWidth={1.75} />
-                <span>Windows ICO</span>
+                <HardDrive className="h-4 w-4 shrink-0 text-ink-muted" strokeWidth={1.75} />
+                <span>Icon (.ico)</span>
               </button>
-              <Link
-                to="/live"
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas px-4 py-2.5 text-sm font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface active:scale-[0.98] whitespace-nowrap shrink-0 sm:min-h-0 sm:w-auto"
-              >
-                <Terminal className="h-4 w-4 text-ink-muted" strokeWidth={1.75} />
-                <span>Live agent console</span>
+              <Link to="/web-ai" className="hl-btn-secondary col-span-2 w-full sm:w-auto">
+                <span>Web AI Setup (ChatGPT, Claude, Gemini)</span>
+              </Link>
+              <Link to="/live" className="hl-btn-secondary col-span-2 w-full sm:w-auto">
+                <Terminal className="h-4 w-4 shrink-0 text-ink-muted" strokeWidth={1.75} />
+                <span>Live console</span>
               </Link>
             </div>
 
@@ -173,33 +184,31 @@ export function DownloadPage() {
               </p>
             )}
 
-            <div className="mt-8 rounded-lg border border-line bg-surface p-4">
+            <div data-gsap="hero" className="hl-card mt-8 rounded-xl border border-line bg-surface p-4">
               <div className="flex items-start gap-3">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" strokeWidth={1.75} />
                 <div className="text-xs leading-relaxed text-ink-muted">
-                  <span className="font-semibold text-ink">Honest runtime boundary:</span> This
-                  website cannot execute Windows scripts directly from the browser. Run{' '}
-                  <code className="font-mono text-ink">{BRAND.installerFilename}</code> once locally
-                  to inspect your system, verify checksums, register the permanent{' '}
-                  <strong className="text-ink">Hostline</strong> Desktop Controller, and seal your
-                  local credentials inside the Windows DPAPI vault.
+                  <span className="font-semibold text-ink">Safe browser boundary:</span> Websites
+                  never run code on your Windows PC directly. Download{' '}
+                  <code className="font-mono text-ink">{BRAND.installerFilename}</code>, double-click
+                  it when ready, and confirm inside the window to set up your local Hostline app.
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="lg:col-span-5">
-            <div className="rounded-lg border border-line bg-surface p-6">
-              <h2 className="font-display text-sm font-semibold text-ink">Release metadata</h2>
+          <div data-gsap="hero" className="lg:col-span-5">
+            <div className="hl-card rounded-xl border border-line bg-surface p-6">
+              <h2 className="font-display text-sm font-medium text-ink">Installer details</h2>
               <dl className="mt-4 divide-y divide-line text-xs">
                 {[
                   ['Version', BRAND.version],
-                  ['Release channel', BRAND.releaseChannel],
-                  ['Published', BRAND.releaseDate],
-                  ['Target directory', BRAND.installDirWindows],
-                  ['Default binding', `${BRAND.loopbackHost}:${BRAND.defaultPort}`],
-                  ['Browser interface', 'Google Chrome (or default)'],
-                  ['Remote tunnel', 'Disabled by default'],
+                  ['Works on', 'Windows 10 (22H2+) & Windows 11'],
+                  ['Default folder', BRAND.installDirWindows],
+                  ['Local address', `http://${BRAND.loopbackHost}:${BRAND.defaultPort}`],
+                  ['Dashboard app', 'Google Chrome (or default browser)'],
+                  ['Remote access', 'Off by default'],
+                  ['Admin rights needed', 'No — installs per user'],
                 ].map(([label, value]) => (
                   <div key={label} className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                     <dt className="text-ink-subtle">{label}</dt>
@@ -207,57 +216,79 @@ export function DownloadPage() {
                   </div>
                 ))}
               </dl>
-
-              <div className="mt-5 border-t border-line pt-4">
-                <p className="text-xs text-ink-subtle">Integrity verification</p>
-                <p className="mt-1 text-xs leading-relaxed text-ink-muted">
-                  {BRAND.installerSha256Placeholder}
-                </p>
-              </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Sample discovery output */}
-      <section className="border-b border-line bg-surface py-16">
-        <div className="mx-auto max-w-6xl px-6">
-          <div className="flex items-center gap-2 text-xs font-medium text-ink-subtle">
-            <Terminal className="h-3.5 w-3.5" strokeWidth={1.75} />
-            <span>Example bootstrapper transcript (sample output)</span>
+      {/* Simple 3-Step Beginner Walkthrough */}
+      <section className="border-b border-line bg-surface py-12 sm:py-16">
+        <div className="hl-shell">
+          <div data-gsap="reveal">
+            <h2 className="font-display text-xl font-medium text-ink sm:text-2xl">
+              How to install in 3 steps
+            </h2>
           </div>
-          <h2 className="mt-2 font-display text-xl font-semibold text-ink sm:text-2xl">
-            What the discovery prompt shows before making changes
-          </h2>
-          <div className="mt-6">
-            <CodeBlock label="cmd.exe — hostline-setup.bat" language="text" code={SAMPLE_DISCOVERY_LOG} />
+          <div data-gsap="stagger-group" className="mt-6 grid gap-4 md:grid-cols-3">
+            {QUICK_STEPS.map((s) => (
+              <div
+                key={s.num}
+                data-gsap="stagger-item"
+                className="hl-card rounded-xl border border-line bg-canvas p-5"
+              >
+                <span className="font-mono text-xs font-semibold text-ink-subtle">Step {s.num}</span>
+                <h3 className="mt-2 font-display text-sm font-semibold text-ink">{s.title}</h3>
+                <p className="mt-2 text-xs leading-relaxed text-ink-muted">{s.detail}</p>
+              </div>
+            ))}
           </div>
         </div>
       </section>
 
-      {/* 14-step Lifecycle Table */}
-      <section className="border-b border-line py-16">
-        <div className="mx-auto max-w-6xl px-6">
-          <h2 className="font-display text-xl font-semibold text-ink sm:text-2xl">
-            12-step one-time setup &amp; Desktop Controller workflow
+      {/* Sample discovery output */}
+      <section className="border-b border-line py-12 sm:py-16">
+        <div data-gsap="reveal" className="hl-shell">
+          <div className="flex items-center gap-2 text-xs font-medium text-ink-subtle">
+            <Terminal className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>Preview of what the installer prints</span>
+          </div>
+          <h2 className="mt-2 font-display text-xl font-semibold text-ink sm:text-2xl">
+            Everything is shown clearly before asking yes/no
           </h2>
-          <p className="mt-2 max-w-2xl text-sm text-ink-muted">
-            Install once using adaptive per-user path discovery and manage start, stop, updates, and Global Scan &amp; Sync from the registered Desktop Controller.
-          </p>
+          <div className="mt-6">
+            <CodeBlock label="Windows Console — hostline-setup.bat" language="text" code={SAMPLE_DISCOVERY_LOG} />
+          </div>
+        </div>
+      </section>
 
-          <div className="mt-8 overflow-x-auto rounded-lg border border-line">
-            <table className="w-full min-w-[640px] text-left text-xs">
-              <thead className="border-b border-line bg-surface text-ink-subtle">
+      {/* Clear Step-by-Step Checklist */}
+      <section className="border-b border-line bg-surface py-12 sm:py-16">
+        <div className="hl-shell">
+          <div data-gsap="reveal">
+            <h2 className="font-display text-xl font-semibold text-ink sm:text-2xl">
+              Complete setup &amp; safety checklist
+            </h2>
+            <p className="mt-2 max-w-2xl text-sm text-ink-muted">
+              Every action the one-time installer performs so there are zero surprises.
+            </p>
+          </div>
+
+          <div
+            data-gsap="reveal"
+            className="mt-8 overflow-x-auto rounded-xl border border-line"
+          >
+            <table className="w-full min-w-[600px] text-left text-xs">
+              <thead className="border-b border-line bg-canvas text-ink-subtle">
                 <tr>
                   <th className="w-16 px-4 py-3 font-medium">Step</th>
-                  <th className="w-56 px-4 py-3 font-medium">Action</th>
-                  <th className="px-4 py-3 font-medium">Behavior &amp; safety invariant</th>
-                  <th className="w-36 px-4 py-3 text-right font-medium">Current build</th>
+                  <th className="w-56 px-4 py-3 font-medium">What happens</th>
+                  <th className="px-4 py-3 font-medium">Details</th>
+                  <th className="w-28 px-4 py-3 text-right font-medium">Stage</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line bg-canvas">
                 {LIFECYCLE_STAGES.map((row) => (
-                  <tr key={row.step} className="hover:bg-surface/60">
+                  <tr key={row.step} className="transition-colors hover:bg-surface/70">
                     <td className="px-4 py-3 font-mono text-ink-subtle tabular-nums">{row.step}</td>
                     <td className="px-4 py-3 font-medium text-ink">{row.stage}</td>
                     <td className="px-4 py-3 text-ink-muted">{row.detail}</td>
@@ -272,17 +303,15 @@ export function DownloadPage() {
         </div>
       </section>
 
-      {/* Verification commands */}
-      <section className="py-16">
-        <div className="mx-auto grid max-w-6xl gap-8 px-6 md:grid-cols-2">
+      {/* Open Source & Support */}
+      <section className="py-12 sm:py-16">
+        <div data-gsap="reveal" className="hl-shell grid gap-8 md:grid-cols-2">
           <div>
             <h2 className="font-display text-lg font-semibold text-ink">
-              Compute the file fingerprint
+              Optional: check file fingerprint
             </h2>
             <p className="mt-2 text-sm text-ink-muted">
-              This command computes a local fingerprint only. It does not authenticate the file. The preview
-              bootstrapper has no published signature or trusted checksum; only run a copy obtained
-              directly from the Hostline repository after reviewing its contents.
+              You can inspect the downloaded batch file in Notepad anytime, or print its local SHA-256 hash in PowerShell.
             </p>
             <CodeBlock
               className="mt-4"
@@ -293,25 +322,33 @@ export function DownloadPage() {
           </div>
           <div>
             <h2 className="font-display text-lg font-semibold text-ink">
-              Explore the dashboard first
+              Preview the console or view code
             </h2>
             <p className="mt-2 text-sm text-ink-muted">
-              Want to inspect the local management console before downloading anything? Open the
-              isolated preview environment backed entirely by sample data.
+              Test the interactive HTML console first, inspect the source repository on GitHub, or support development.
             </p>
-            <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:gap-3">
-              <Link
-                to="/html-dev"
-                className="inline-flex min-h-[42px] items-center justify-center rounded-md bg-ink px-4 py-2 text-xs font-medium text-canvas hover:opacity-90 sm:min-h-0"
-              >
-                Open sample preview
+            <div className="mt-6 grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:gap-3">
+              <Link to="/html-dev" className="hl-btn-primary col-span-2 w-full sm:w-auto">
+                <span>Open sample preview</span>
               </Link>
-              <Link
-                to="/docs/installation"
-                className="inline-flex min-h-[42px] items-center justify-center rounded-md border border-line bg-canvas px-4 py-2 text-xs font-medium text-ink hover:bg-surface sm:min-h-0"
+              <a
+                href={BRAND.repositoryUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="hl-btn-secondary w-full px-3 sm:w-auto sm:px-[1.15rem]"
               >
-                Installation documentation
-              </Link>
+                <ServiceIcon name="github" size={15} />
+                <span>GitHub</span>
+              </a>
+              <a
+                href={BRAND.supportUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="hl-btn-secondary w-full px-3 sm:w-auto sm:px-[1.15rem]"
+              >
+                <ServiceIcon name="buymeacoffee" size={15} />
+                <span>Coffee</span>
+              </a>
             </div>
           </div>
         </div>

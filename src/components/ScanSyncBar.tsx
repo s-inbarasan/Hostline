@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
 import type { InventoryScanState } from '../../packages/protocol';
 
 interface ScanSyncButtonProps {
@@ -19,14 +19,14 @@ export function ScanSyncHeaderControl({
   if (isScanning) {
     return (
       <div className="flex items-center gap-1.5 shrink-0">
-        <span className="hidden items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink sm:inline-flex tabular-nums">
+        <span className="hidden items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink sm:inline-flex tabular-nums">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-muted" strokeWidth={2} />
           <span>Scanning {inventory.progressPercent}%</span>
         </span>
         <button
           type="button"
           onClick={() => void onCancelScan()}
-          className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+          className="hl-btn-secondary hl-btn-sm"
         >
           <X className="h-3.5 w-3.5" strokeWidth={1.75} />
           <span>Cancel</span>
@@ -41,16 +41,13 @@ export function ScanSyncHeaderControl({
       disabled={disabled}
       onClick={() => void onScanAndSync()}
       title="Scan drives, PATH, Program Files, and Windows Registry to sync installed tools"
-      className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface disabled:opacity-50 whitespace-nowrap shrink-0"
+      className="hl-btn-secondary hl-btn-sm px-2.5 sm:px-3.5"
     >
-      <RefreshCw className="h-3.5 w-3.5 text-ink-muted" strokeWidth={1.75} />
-      <span>Scan &amp; Sync</span>
-      {inventory?.stale && (
-        <span
-          className="ml-0.5 h-1.5 w-1.5 rounded-full bg-status-warn"
-          title="Tool inventory is older than 24 hours or incomplete"
-        />
-      )}
+      <RefreshCw className="h-3.5 w-3.5 shrink-0 text-ink-muted" strokeWidth={1.75} />
+      <span className="sm:hidden">Scan</span>
+      <span className="hidden sm:inline">
+        {inventory?.stale ? 'Scan & Sync (Stale)' : 'Scan & Sync'}
+      </span>
     </button>
   );
 }
@@ -107,7 +104,7 @@ export function ScanSyncBanner({
                       : 'Tool inventory may be out of date (>24h since last Scan & Sync).'}
             </p>
             {isScanning && (
-              <div className="mt-1.5 h-1.5 w-48 overflow-hidden rounded-full bg-surface-subtle sm:w-64">
+              <div className="mt-1.5 h-1.5 w-48 overflow-hidden rounded-[2px] bg-surface-subtle sm:w-64">
                 <div
                   className="h-full bg-ink transition-all duration-200"
                   style={{ width: `${Math.min(100, Math.max(8, inventory.progressPercent))}%` }}
@@ -120,7 +117,7 @@ export function ScanSyncBanner({
         <div className="flex flex-wrap items-center gap-2">
           {showPartial && (
             <span className="inline-flex items-center gap-1 font-mono text-[11px] text-status-warn">
-              <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.75} />
               {inventory.skippedLocations.length} folder(s) skipped (permissions)
             </span>
           )}
@@ -128,7 +125,7 @@ export function ScanSyncBanner({
             <button
               type="button"
               onClick={() => void onScanAndSync()}
-              className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-canvas whitespace-nowrap"
+              className="hl-btn-secondary hl-btn-sm"
             >
               Rescan now
             </button>
@@ -137,7 +134,7 @@ export function ScanSyncBanner({
             <button
               type="button"
               onClick={() => void onElevatedScan()}
-              className="rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface whitespace-nowrap"
+              className="hl-btn-secondary hl-btn-sm"
             >
               Scan with elevation (UAC)
             </button>
@@ -146,7 +143,7 @@ export function ScanSyncBanner({
             <button
               type="button"
               onClick={onOpenToolsTab}
-              className="text-xs font-medium text-ink-muted hover:text-ink whitespace-nowrap"
+              className="hl-link-glide text-xs font-medium text-ink-muted hover:text-ink whitespace-nowrap"
             >
               View Tools →
             </button>

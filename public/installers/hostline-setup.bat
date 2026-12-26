@@ -300,6 +300,7 @@ echo     Invoke-WebReq  : %HL_IWR_STATUS%            (built-in fallback)
 echo     Downloader     : %HL_DL_METHOD%
 echo.
 
+call :refresh_tool_paths
 call :check_dep "Node.js" "node"   "-v"        "required" "%HL_NODE_MIN%" "HL_NODE_STATUS"   "HL_NODE_VER"
 call :check_dep "npm"     "npm"    "-v"        "optional" ""              "HL_NPM_STATUS"    "HL_NPM_VER"
 call :check_dep "Bun"     "bun"    "--version" "optional" ""              "HL_BUN_STATUS"    "HL_BUN_VER"
@@ -1205,6 +1206,7 @@ if "%S_CODE%"=="0" (
     echo     - Lifecycle   : powershell -ExecutionPolicy Bypass -File "%HL_SOURCE_DIR%\agent\hostline-lifecycle.ps1" -Action status -DataDir "%HL_INSTALL_DIR%"
     echo     - Reveal keys : node "%HL_SOURCE_DIR%\agent\hostline-agent.mjs" --data-dir "%HL_INSTALL_DIR%" --reveal-vault
     echo     - Live UI     : https://hostline.vercel.app/live (tokens stay sealed in %HL_INSTALL_DIR%\vault.dpapi.json^)
+    echo     - Web AI Setup: https://hostline.vercel.app/web-ai (ChatGPT Web, Claude Web, Gemini, IDE guides^)
     echo     - Uninstall   : run "%HL_INSTALL_DIR%\hostline-uninstall.bat" (never removes Node.js or user projects^)
 ) else (
     echo   Troubleshooting:
@@ -1381,6 +1383,12 @@ set "P_RAW=%~1"
 if not defined P_RAW exit /b 1
 powershell.exe -NoProfile -Command "$p=0; if (($env:P_RAW -cmatch '^[0-9]{1,5}$') -and [int]::TryParse($env:P_RAW,[ref]$p) -and $p -ge 1024 -and $p -le 65535) { exit 0 } else { exit 1 }" >nul 2>&1
 if errorlevel 1 exit /b 1
+exit /b 0
+
+:refresh_tool_paths
+where node >nul 2>&1
+if not errorlevel 1 exit /b 0
+for /f "usebackq tokens=*" %%p in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $m=[Environment]::GetEnvironmentVariable('Path','Machine'); $u=[Environment]::GetEnvironmentVariable('Path','User'); $extra=@((Join-Path $env:ProgramFiles 'nodejs'),(Join-Path $env:LOCALAPPDATA 'Programs\nodejs'),(Join-Path $env:USERPROFILE 'scoop\apps\nodejs\current'),(Join-Path $env:USERPROFILE '.bun\bin')) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }; Write-Output (($extra + @($m,$u) | Where-Object { $_ }) -join ';')" 2^>nul`) do set "PATH=%%p;%PATH%"
 exit /b 0
 
 :maybe_pause

@@ -331,6 +331,21 @@ function Start-HostlineAgent {
   }
   $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
   if (-not $nodeCmd) {
+    $nodeCandidates = @(
+      (Join-Path $env:ProgramFiles 'nodejs\node.exe'),
+      (Join-Path ${env:ProgramFiles(x86)} 'nodejs\node.exe'),
+      (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe'),
+      (Join-Path $env:USERPROFILE 'scoop\apps\nodejs\current\node.exe')
+    )
+    foreach ($nc in $nodeCandidates) {
+      if ($nc -and (Test-Path -LiteralPath $nc -PathType Leaf)) {
+        $env:PATH = (Split-Path -Parent $nc) + ';' + $env:PATH
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if ($nodeCmd) { break }
+      }
+    }
+  }
+  if (-not $nodeCmd) {
     throw 'Node.js 20+ LTS is required on PATH to start Hostline.'
   }
 

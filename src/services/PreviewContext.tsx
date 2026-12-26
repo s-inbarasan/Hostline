@@ -4,7 +4,9 @@ import type {
   ApprovalRequest,
   AuditEntry,
   ClientConnection,
+  ClientVendor,
   ConnectionState,
+  DirectoryListingResponse,
   InstallationIdentity,
   InventoryScanState,
   McpConnectionTestResult,
@@ -22,6 +24,7 @@ import type {
 import {
   PREVIEW_AUDIT,
   PREVIEW_CLIENTS,
+  PREVIEW_FILES,
   PREVIEW_INSTALLATION,
   PREVIEW_INVENTORY,
   PREVIEW_LOGS,
@@ -61,17 +64,27 @@ interface PreviewContextValue {
   system: SystemSnapshot;
   volumes: StorageVolume[];
   roots: AllowlistedRoot[];
-  addRoot: (path: string, label: string, access: 'read-only' | 'read-write') => void;
+  addRoot: (path: string, label: string, access: 'read-only' | 'read-write', allowDelete?: boolean) => void;
   removeRoot: (id: string) => void;
   toggleRootAccess: (id: string) => void;
+  toggleRootDelete: (id: string) => void;
+  browseDirectory: (path: string, cursor?: string) => Promise<DirectoryListingResponse | null>;
   clients: ClientConnection[];
+  createClient: (input: {
+    displayName: string;
+    vendor: ClientVendor;
+    iconSlug: string;
+    allowedToolCategories: McpToolDefinition['category'][];
+  }) => Promise<{ client: ClientConnection; issuedToken: string } | null>;
   updateClientStatus: (clientId: string, status: ClientConnection['status']) => void;
-  rotateClientToken: (clientId: string) => void;
+  rotateClientToken: (clientId: string) => Promise<string | null>;
   toggleClientCategory: (clientId: string, category: McpToolDefinition['category']) => void;
   tools: McpToolDefinition[];
   toggleToolEnabled: (name: string) => void;
   updateToolPolicy: (name: string, policy: PermissionMode) => void;
   runSimulatedToolCall: (toolName: string, clientId?: string) => void;
+  simulateConcurrencyBurst: () => void;
+  simulateWriteCheck: (rootId: string) => void;
   terminals: TerminalSession[];
   terminalLines: Record<string, string[]>;
   createTerminal: (shell: ShellKind, cwd: string) => string;
@@ -85,6 +98,8 @@ interface PreviewContextValue {
   updatePolicy: (patch: Partial<SecurityPolicy>) => void;
   network: NetworkStatus;
   updateNetwork: (patch: Partial<NetworkStatus>) => void;
+  startTunnel: (opts?: { provider?: NetworkStatus['tunnelProvider']; customTunnelUrl?: string | null }) => void;
+  stopTunnel: () => void;
   audit: AuditEntry[];
   logs: PreviewLogEntry[];
   clearLogs: () => void;
@@ -291,7 +306,7 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
   }, [appendLog, pushNotice]);
 
   const addRoot = useCallback(
-    (path: string, label: string, access: 'read-only' | 'read-write') => {
+    (path: string, label: string, access: 'read-only' | 'read-write', allowDelete = false) => {
       const trimmed = path.trim();
       if (!trimmed) return;
       const newRoot: AllowlistedRoot = {
@@ -299,13 +314,13 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         path: trimmed,
         label: label.trim() || trimmed,
         access,
-        allowDelete: false,
+        allowDelete: access === 'read-write' ? allowDelete : false,
         clientIds: [],
         addedAt: new Date().toISOString(),
       };
       setRoots((prev) => [...prev, newRoot]);
       appendAudit({ actor: 'local-user', action: 'allowlist.add', target: trimmed, outcome: 'allowed', requestId: `req_${randomHex(6)}`, severity: 'info' });
-      pushNotice('ok', `Added allowlisted root ${trimmed} (preview).`);
+      pushNotice('ok', `Added allowlisted root ${trimmed} (${access}).`);
     },
     [appendAudit, pushNotice]
   );
@@ -322,11 +337,91 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
     [appendAudit, pushNotice, roots]
   );
 
-  const toggleRootAccess = useCallback((id: string) => {
-    setRoots((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, access: r.access === 'read-only' ? 'read-write' : 'read-only' } : r))
-    );
-  }, []);
+  const toggleRootAccess = useCallback(
+    (id: string) => {
+      setRoots((prev) =>
+        prev.map((r) => {
+          if (r.id !== id) return r;
+          const nextAccess = r.access === 'read-only' ? 'read-write' : 'read-only';
+          pushNotice('info', `${r.path} set to ${nextAccess} (preview).`);
+          return {
+            ...r,
+            access: nextAccess,
+            allowDelete: nextAccess === 'read-only' ? false : r.allowDelete,
+          };
+        })
+      );
+    },
+    [pushNotice]
+  );
+
+  const toggleRootDelete = useCallback(
+    (id: string) => {
+      setRoots((prev) =>
+        prev.map((r) => {
+          if (r.id !== id) return r;
+          if (r.access !== 'read-write') return r;
+          const nextDelete = !r.allowDelete;
+          pushNotice(nextDelete ? 'warn' : 'info', `Delete authorization for ${r.path} ${nextDelete ? 'enabled' : 'disabled'} (preview).`);
+          return { ...r, allowDelete: nextDelete };
+        })
+      );
+    },
+    [pushNotice]
+  );
+
+  const browseDirectory = useCallback(
+    async (dirPath: string): Promise<DirectoryListingResponse | null> => {
+      const entries = PREVIEW_FILES[dirPath] ?? [];
+      const matched = roots.find((r) => dirPath.toLowerCase().startsWith(r.path.toLowerCase()));
+      return {
+        rootId: matched?.id ?? 'root-preview',
+        currentPath: dirPath,
+        parentPath: null,
+        entries,
+        nextCursor: null,
+      };
+    },
+    [roots]
+  );
+
+  const createClient = useCallback(
+    async (input: {
+      displayName: string;
+      vendor: ClientVendor;
+      iconSlug: string;
+      allowedToolCategories: McpToolDefinition['category'][];
+    }) => {
+      const name = input.displayName.trim();
+      if (!name) return null;
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom';
+      const token = `hl_preview_${randomHex(6)}${randomHex(6)}`;
+      const clientRecord: ClientConnection = {
+        clientId: `cli-${slug}-${randomHex(2)}`,
+        displayName: name,
+        vendor: input.vendor,
+        iconSlug: input.iconSlug || 'cursor',
+        sessionId: `sess_${randomHex(4)}`,
+        transport: 'streamable-http',
+        status: 'idle',
+        tokenFingerprint: `hl_tok_...${token.slice(-4)}`,
+        queueDepth: 0,
+        maxConcurrentCalls: 4,
+        allowedToolCategories: input.allowedToolCategories.length ? input.allowedToolCategories : ['system', 'filesystem'],
+        allowedRootIds: roots.map((r) => r.id),
+        lastHeartbeatAt: new Date().toISOString(),
+        totalCalls: 0,
+        errorRatePercent: 0,
+        timeoutMs: 30000,
+        tokenExpiresAt: new Date(Date.now() + 30 * 86400 * 1000).toISOString(),
+      };
+      setClients((prev) => [...prev, clientRecord]);
+      appendAudit({ actor: 'local-user', action: 'client.created', target: name, outcome: 'allowed', requestId: `req_${randomHex(6)}`, severity: 'info' });
+      pushNotice('ok', `Added client "${name}" (preview). Copy sample token or open /web-ai.`);
+      return { client: clientRecord, issuedToken: token };
+    },
+    [appendAudit, pushNotice, roots]
+  );
 
   const updateClientStatus = useCallback(
     (clientId: string, status: ClientConnection['status']) => {
@@ -338,8 +433,9 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
   );
 
   const rotateClientToken = useCallback(
-    (clientId: string) => {
-      const nextFp = `hl_tok_...${randomHex(4)}`;
+    async (clientId: string): Promise<string | null> => {
+      const token = `hl_preview_${randomHex(6)}${randomHex(6)}`;
+      const nextFp = `hl_tok_...${token.slice(-4)}`;
       setClients((prev) =>
         prev.map((c) =>
           c.clientId === clientId
@@ -349,6 +445,7 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
       );
       appendAudit({ actor: 'local-user', action: 'client.token.rotate', target: clientId, outcome: 'confirmed', requestId: `req_${randomHex(6)}`, severity: 'info' });
       pushNotice('ok', `Rotated token fingerprint for ${clientId} to ${nextFp}.`);
+      return token;
     },
     [appendAudit, pushNotice]
   );
@@ -600,6 +697,209 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
     [appendAudit, pushNotice]
   );
 
+  const startTunnel = useCallback(
+    (opts?: { provider?: NetworkStatus['tunnelProvider']; customTunnelUrl?: string | null }) => {
+      const provider = opts?.provider && opts.provider !== 'none' ? opts.provider : 'cloudflared-quick';
+      const customUrl = opts?.customTunnelUrl?.trim() || null;
+      if (provider === 'custom-https' && (!customUrl || !/^https:\/\//i.test(customUrl))) {
+        pushNotice('err', 'Custom HTTPS tunnel requires a valid https:// URL.');
+        return;
+      }
+      setNetwork((prev) => ({
+        ...prev,
+        tunnelProvider: provider,
+        tunnelStatus: 'starting',
+        tunnelLastError: null,
+      }));
+      pushNotice('info', `Starting ${provider} HTTPS tunnel (preview)...`);
+      window.setTimeout(() => {
+        const endpoint =
+          provider === 'custom-https'
+            ? customUrl!.replace(/\/+$/, '')
+            : `https://hostline-preview-${randomHex(3)}.trycloudflare.com`;
+        setNetwork((prev) => ({
+          ...prev,
+          tunnelEnabled: true,
+          tunnelProvider: provider,
+          tunnelStatus: 'connected',
+          tunnelEndpoint: endpoint,
+          customTunnelUrl: provider === 'custom-https' ? endpoint : prev.customTunnelUrl,
+          tunnelStartedAt: new Date().toISOString(),
+          tunnelLastError: null,
+        }));
+        setPolicy((prev) => ({ ...prev, remoteTunnelEnabled: true }));
+        appendAudit({
+          actor: 'local-user',
+          action: 'tunnel.started',
+          target: `${provider} -> ${endpoint}`,
+          outcome: 'confirmed',
+          requestId: `req_${randomHex(6)}`,
+          severity: 'warning',
+        });
+        pushNotice('ok', `Preview HTTPS tunnel ready: ${endpoint}`);
+      }, 450);
+    },
+    [appendAudit, pushNotice]
+  );
+
+  const stopTunnel = useCallback(() => {
+    setNetwork((prev) => ({
+      ...prev,
+      tunnelEnabled: false,
+      tunnelProvider: 'none',
+      tunnelStatus: 'disabled',
+      tunnelEndpoint: null,
+      tunnelStartedAt: null,
+    }));
+    setPolicy((prev) => ({ ...prev, remoteTunnelEnabled: false }));
+    appendAudit({
+      actor: 'local-user',
+      action: 'tunnel.stopped',
+      target: 'Loopback-only restored',
+      outcome: 'allowed',
+      requestId: `req_${randomHex(6)}`,
+      severity: 'info',
+    });
+    pushNotice('info', 'Preview HTTPS tunnel stopped. Loopback-only mode active.');
+  }, [appendAudit, pushNotice]);
+
+  const simulateConcurrencyBurst = useCallback(() => {
+    if (connectionState !== 'online' || !agentRunning) {
+      pushNotice('warn', 'Start the simulated agent first to test multi-client concurrency.');
+      return;
+    }
+    const burstTools = ['sys.snapshot', 'fs.list_directory', 'fs.read_file', 'search.ripgrep', 'sys.volumes'];
+    const burstClients = clients.length > 0 ? clients : PREVIEW_CLIENTS;
+    const reqIds: string[] = [];
+    const newCalls: ToolCallRecord[] = Array.from({ length: 12 }, (_, idx) => {
+      const cli = burstClients[idx % burstClients.length];
+      const toolName = burstTools[idx % burstTools.length];
+      const requestId = `req_burst_${randomHex(4)}`;
+      reqIds.push(requestId);
+      return {
+        requestId,
+        timestamp: new Date().toISOString(),
+        clientId: cli.clientId,
+        clientName: cli.displayName,
+        sessionId: cli.sessionId,
+        toolName,
+        category: toolName.startsWith('fs.') ? 'filesystem' : toolName.startsWith('search.') ? 'search' : 'system',
+        argumentsSummary: `concurrentBatch=${idx + 1}/12 target="D:\\Projects"`,
+        status: idx < 8 ? 'running' : 'queued',
+        durationMs: 0,
+      };
+    });
+
+    setToolCalls((prev) => [...newCalls, ...prev].slice(0, 120));
+    setSystem((prev) => ({ ...prev, activeRequests: 8, queuedRequests: 4 }));
+    appendLog('INFO', 'scheduler', 'Accepted 12 simultaneous client requests across async queue (8 running, 4 queued).');
+    pushNotice('info', 'Dispatched 12 concurrent client calls into fair scheduler (preview).');
+
+    window.setTimeout(() => {
+      setToolCalls((prev) =>
+        prev.map((tc) =>
+          reqIds.includes(tc.requestId)
+            ? { ...tc, status: 'completed', durationMs: 18 + Math.floor(Math.random() * 65), exitCode: 0 }
+            : tc
+        )
+      );
+      setSystem((prev) => ({ ...prev, activeRequests: 1, queuedRequests: 0 }));
+      appendAudit({
+        actor: 'scheduler',
+        action: 'burst.completed',
+        target: '12 parallel MCP calls',
+        outcome: 'allowed',
+        requestId: `req_${randomHex(5)}`,
+        severity: 'info',
+      });
+      pushNotice('ok', 'All 12 multi-client calls completed without blocking the event loop.');
+    }, 1100);
+  }, [agentRunning, appendAudit, appendLog, clients, connectionState, pushNotice]);
+
+  const simulateWriteCheck = useCallback(
+    (rootId: string) => {
+      const root = roots.find((r) => r.id === rootId);
+      if (!root) return;
+      const reqId = `req_w_${randomHex(4)}`;
+      const sampleFile = `${root.path}\\hostline-write-check.txt`;
+
+      if (root.access !== 'read-write') {
+        const deniedCall: ToolCallRecord = {
+          requestId: reqId,
+          timestamp: new Date().toISOString(),
+          clientId: 'cli-chatgpt',
+          clientName: 'ChatGPT Desktop',
+          sessionId: 'sess_oa_17c3b9',
+          toolName: 'fs.write_file',
+          category: 'filesystem',
+          argumentsSummary: `path="${sampleFile}" bytes=128`,
+          status: 'denied',
+          durationMs: 1,
+          errorMessage: `ROOT_READ_ONLY: Write blocked because "${root.path}" is set to Read-Only.`,
+        };
+        setToolCalls((prev) => [deniedCall, ...prev]);
+        appendAudit({ actor: 'cli-chatgpt', action: 'fs.write_file', target: sampleFile, outcome: 'blocked', requestId: reqId, severity: 'warning' });
+        pushNotice('warn', `Write blocked: ${root.path} is Read-Only. Switch to Read & Write to authorize.`);
+        return;
+      }
+
+      if (policy.confirmOnWrite !== false) {
+        const approvalId = `appr-w-${randomHex(3)}`;
+        const appr: ApprovalRequest = {
+          approvalId,
+          requestId: reqId,
+          clientId: 'cli-chatgpt',
+          clientName: 'ChatGPT Desktop',
+          toolName: 'fs.write_file',
+          category: 'filesystem',
+          riskLevel: 'high',
+          targetSummary: `${sampleFile} (128 bytes)`,
+          reason: `Write test requested inside authorized Read & Write folder "${root.label}".`,
+          requestedAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 240000).toISOString(),
+          status: 'pending',
+        };
+        setApprovals((prev) => [appr, ...prev]);
+        setToolCalls((prev) => [
+          {
+            requestId: reqId,
+            timestamp: new Date().toISOString(),
+            clientId: 'cli-chatgpt',
+            clientName: 'ChatGPT Desktop',
+            sessionId: 'sess_oa_17c3b9',
+            toolName: 'fs.write_file',
+            category: 'filesystem',
+            argumentsSummary: `path="${sampleFile}"`,
+            status: 'awaiting_approval',
+            durationMs: 0,
+            approvalId,
+          },
+          ...prev,
+        ]);
+        pushNotice('warn', `Write paused in Approval Queue for ${root.path} (confirmOnWrite=true).`);
+      } else {
+        setToolCalls((prev) => [
+          {
+            requestId: reqId,
+            timestamp: new Date().toISOString(),
+            clientId: 'cli-chatgpt',
+            clientName: 'ChatGPT Desktop',
+            sessionId: 'sess_oa_17c3b9',
+            toolName: 'fs.write_file',
+            category: 'filesystem',
+            argumentsSummary: `path="${sampleFile}" bytes=128`,
+            status: 'completed',
+            durationMs: 9,
+            exitCode: 0,
+          },
+          ...prev,
+        ]);
+        pushNotice('ok', `Write authorized inside ${root.path}.`);
+      }
+    },
+    [appendAudit, policy.confirmOnWrite, pushNotice, roots]
+  );
+
   const updateNetwork = useCallback(
     (patch: Partial<NetworkStatus>) => {
       setNetwork((prev) => ({ ...prev, ...patch }));
@@ -838,7 +1138,10 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         addRoot,
         removeRoot,
         toggleRootAccess,
+        toggleRootDelete,
+        browseDirectory,
         clients,
+        createClient,
         updateClientStatus,
         rotateClientToken,
         toggleClientCategory,
@@ -846,6 +1149,8 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         toggleToolEnabled,
         updateToolPolicy,
         runSimulatedToolCall,
+        simulateConcurrencyBurst,
+        simulateWriteCheck,
         terminals,
         terminalLines,
         createTerminal,
@@ -859,6 +1164,8 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
         updatePolicy,
         network,
         updateNetwork,
+        startTunnel,
+        stopTunnel,
         audit,
         logs,
         clearLogs,

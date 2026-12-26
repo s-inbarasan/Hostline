@@ -28,7 +28,10 @@ export type ErrorCode =
   | 'SCAN_ALREADY_RUNNING'
   | 'SCAN_NOT_RUNNING'
   | 'INTERNAL_ERROR'
-  | 'AGENT_OFFLINE';
+  | 'AGENT_OFFLINE'
+  | 'RATE_LIMITED'
+  | 'ROOT_READ_ONLY'
+  | 'DELETE_DISABLED';
 
 export interface StructuredError {
   code: ErrorCode;
@@ -59,6 +62,7 @@ export type ConnectionState = 'online' | 'offline' | 'reconnecting' | 'error';
 export type AgentEventType =
   | 'health.tick'
   | 'process.updated'
+  | 'process.terminated'
   | 'terminal.output'
   | 'terminal.exit'
   | 'mcp.tool_call.started'
@@ -68,6 +72,9 @@ export type AgentEventType =
   | 'approval.requested'
   | 'approval.resolved'
   | 'policy.updated'
+  | 'roots.updated'
+  | 'tunnel.updated'
+  | 'config.updated'
   | 'client.connected'
   | 'client.disconnected'
   | 'audit.appended'

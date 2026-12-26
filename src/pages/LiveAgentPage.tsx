@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { LogOut, Menu, RefreshCw, X } from 'lucide-react';
+import { BackButton } from '../components/BackButton';
 import { BrandLogo } from '../components/BrandLogo';
 import { CodeBlock } from '../components/CodeBlock';
 import { ScanSyncBanner, ScanSyncHeaderControl } from '../components/ScanSyncBar';
+import { ServiceIcon } from '../components/ServiceIcon';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { BRAND } from '../config/brand';
 import { LiveAgentProvider, useLiveAgent } from '../services/LiveAgentContext';
+import { useGsapMotion } from '../utils/gsapMotion';
+import { useViewportProfile } from '../utils/useViewportProfile';
 import {
   UNIFIED_NAV_ITEMS,
   UnifiedDashboardViews,
@@ -21,8 +25,11 @@ function LiveAgentConsoleInner() {
   const [connecting, setConnecting] = useState(false);
   const [activeSection, setActiveSection] = useState<UnifiedSectionId>('home');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const authPanelRef = useRef<HTMLDivElement | null>(null);
+  const viewport = useViewportProfile();
 
   const isOnline = live.connectionState === 'online';
+  useGsapMotion(authPanelRef, [isOnline]);
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -111,21 +118,46 @@ function LiveAgentConsoleInner() {
           <div className="border-t border-line px-4 py-3 text-[11px] text-ink-subtle">
             <div className="flex items-center justify-between">
               <span>Live Windows agent</span>
-              <Link to="/" className="font-medium text-ink-muted hover:text-ink">
+              <Link to="/" className="hl-link-glide font-medium text-ink-muted hover:text-ink">
                 Exit to site
               </Link>
             </div>
             <p className="mt-1 truncate font-mono text-[10px]">{live.baseUrl}</p>
-            <Link to="/html-dev" className="mt-2 inline-block font-medium text-ink hover:underline">
-              Switch to sample preview →
-            </Link>
+            <div className="mt-2 flex flex-col gap-1">
+              <Link to="/web-ai" className="hl-link-glide inline-flex font-medium text-ink">
+                Web AI Setup (ChatGPT / Claude) →
+              </Link>
+              <Link to="/html-dev" className="hl-link-glide inline-flex font-medium text-ink-muted hover:text-ink">
+                Switch to sample preview →
+              </Link>
+            </div>
+            <div className="mt-3 flex items-center gap-3 border-t border-line pt-2.5">
+              <a
+                href={BRAND.repositoryUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="hl-link-glide inline-flex items-center gap-1.5 text-[11px] hover:text-ink"
+              >
+                <ServiceIcon name="github" size={13} />
+                <span>GitHub</span>
+              </a>
+              <a
+                href={BRAND.supportUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="hl-link-glide inline-flex items-center gap-1.5 text-[11px] hover:text-ink"
+              >
+                <ServiceIcon name="buymeacoffee" size={13} />
+                <span>Coffee</span>
+              </a>
+            </div>
           </div>
         </aside>
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-canvas px-4 lg:px-6">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-line bg-canvas px-3 sm:gap-3 sm:px-5 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             {isOnline ? (
               <button
                 type="button"
@@ -140,6 +172,7 @@ function LiveAgentConsoleInner() {
                 <BrandLogo size="sm" />
               </Link>
             )}
+            <BackButton fallbackTo="/" label={viewport.isMobile ? '' : 'Back'} />
             <span className="hidden text-xs text-ink-subtle sm:inline">Live agent</span>
             <span className="hidden text-xs text-ink-subtle sm:inline">/</span>
             <span className="truncate font-display text-sm font-semibold text-ink">
@@ -158,7 +191,7 @@ function LiveAgentConsoleInner() {
 
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted whitespace-nowrap">
               <span
-                className={`h-2 w-2 rounded-full ${
+                className={`h-2 w-2 rounded-[2px] ${
                   live.connectionState === 'online'
                     ? 'bg-status-ok'
                     : live.connectionState === 'reconnecting'
@@ -182,7 +215,7 @@ function LiveAgentConsoleInner() {
                 <button
                   type="button"
                   onClick={() => void live.refreshAll()}
-                  className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface"
+                  className="hl-btn-secondary hl-btn-sm"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">Refresh</span>
@@ -190,7 +223,7 @@ function LiveAgentConsoleInner() {
                 <button
                   type="button"
                   onClick={live.disconnect}
-                  className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface"
+                  className="hl-btn-secondary hl-btn-sm"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">Disconnect</span>
@@ -222,7 +255,7 @@ function LiveAgentConsoleInner() {
             {live.notices.map((n) => (
               <div
                 key={n.id}
-                className="flex items-start justify-between gap-3 rounded-md border border-line-strong bg-canvas px-3.5 py-2.5 text-xs shadow-lg"
+                className="hl-card flex items-start justify-between gap-3 rounded-md border border-line-strong bg-canvas px-3.5 py-2.5 text-xs shadow-lg"
               >
                 <span className="leading-relaxed text-ink">{n.text}</span>
                 <button
@@ -238,10 +271,10 @@ function LiveAgentConsoleInner() {
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-[1400px] min-w-0 flex-1 p-4 lg:p-6">
+        <main className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 p-3 sm:p-5 lg:p-8">
           {!isOnline ? (
-            <div className="mx-auto max-w-2xl space-y-6">
-              <section className="rounded-lg border border-line bg-canvas p-5 sm:p-6">
+            <div ref={authPanelRef} className="mx-auto max-w-3xl space-y-6">
+              <section data-gsap="hero" className="hl-card rounded-lg border border-line bg-canvas p-5 sm:p-6">
                 <h1 className="font-display text-lg font-semibold text-ink">
                   Connect to your local Hostline agent
                 </h1>
@@ -303,17 +336,27 @@ function LiveAgentConsoleInner() {
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <div
+                    className={`flex gap-3 pt-1 ${
+                      viewport.buttonLayout === 'stack'
+                        ? 'flex-col'
+                        : 'flex-row flex-wrap items-center'
+                    }`}
+                  >
                     <button
                       type="submit"
                       disabled={connecting}
-                      className="rounded-md bg-accent px-4 py-2 text-xs font-medium text-canvas hover:bg-accent-hover disabled:opacity-60"
+                      className={`hl-btn-primary ${
+                        viewport.buttonLayout === 'stack' ? 'w-full' : 'w-auto'
+                      }`}
                     >
                       {connecting ? 'Connecting...' : 'Connect over loopback'}
                     </button>
                     <Link
                       to="/html-dev"
-                      className="rounded-md border border-line bg-canvas px-4 py-2 text-xs font-medium text-ink hover:bg-surface"
+                      className={`hl-btn-secondary ${
+                        viewport.buttonLayout === 'stack' ? 'w-full' : 'w-auto'
+                      }`}
                     >
                       Open sample preview
                     </Link>
@@ -321,7 +364,7 @@ function LiveAgentConsoleInner() {
                 </form>
               </section>
 
-              <section className="space-y-3 rounded-lg border border-line bg-canvas p-5">
+              <section data-gsap="reveal" className="hl-card space-y-3 rounded-lg border border-line bg-canvas p-5">
                 <h2 className="font-display text-sm font-semibold text-ink">
                   Start Hostline via Desktop Controller
                 </h2>
@@ -352,20 +395,36 @@ function LiveAgentConsoleInner() {
               approvals={live.approvals}
               toolCalls={live.toolCalls}
               policy={live.policy}
+              network={live.network}
+              roots={live.roots}
+              processes={live.processes}
               audit={live.audit}
               logs={live.logs}
               connectionTests={live.connectionTests}
+              configJson={live.configJson}
               onDecideApproval={live.decideApproval}
               onTestClient={live.testClientConnection}
+              onCreateClient={live.createClient}
               onRotateClientToken={live.rotateClientToken}
               onUpdateClientStatus={live.updateClientStatus}
               onOpenLocation={live.openConfigLocation}
               onReadResource={live.readResource}
+              onBrowseDirectory={live.browseDirectory}
               onCancelToolCall={live.cancelToolCall}
               onScanAndSync={(opts) =>
                 opts?.elevatedScan ? live.startInventoryScan({ elevatedScan: true }) : live.syncInventory()
               }
               onCancelScan={live.cancelInventoryScan}
+              onAddRoot={live.addRoot}
+              onRemoveRoot={live.removeRoot}
+              onToggleRootAccess={live.toggleRootAccess}
+              onToggleRootDelete={live.toggleRootDelete}
+              onTerminateProcess={live.terminateProcess}
+              onUpdatePolicy={live.updatePolicy}
+              onUpdateNetwork={live.updateNetwork}
+              onStartTunnel={live.startTunnel}
+              onStopTunnel={live.stopTunnel}
+              onSaveConfigJson={live.saveConfigJson}
             />
           )}
         </main>
