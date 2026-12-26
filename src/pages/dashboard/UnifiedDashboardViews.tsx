@@ -763,10 +763,10 @@ function ComputerView(p: UnifiedDashboardDataProps) {
       totalBytes: d.totalBytes ?? 0,
       usedBytes: Math.max(0, (d.totalBytes ?? 0) - (d.freeBytes ?? 0)),
       freeBytes: d.freeBytes ?? 0,
-      healthStatus: d.accessible ? ('Healthy' as const) : ('Warning' as const),
-      bitLockerEnabled: false,
-      readSpeedMBps: 0,
-      writeSpeedMBps: 0,
+      healthStatus: d.accessible ? ('Unknown' as const) : ('Warning' as const),
+      bitLockerEnabled: null,
+      readSpeedMBps: null,
+      writeSpeedMBps: null,
       allowlistedRootCount: 0,
     }));
   }, [p.inventory?.drivesInspected, p.volumes]);
@@ -802,7 +802,10 @@ function ComputerView(p: UnifiedDashboardDataProps) {
               <p className="text-ink-subtle">Processor</p>
               <p className="mt-1 truncate font-medium text-ink">{p.system.cpuModel}</p>
               <p className="mt-0.5 font-mono text-[11px] text-ink-muted tabular-nums">
-                {p.system.cpuCoresLogical} threads · {p.system.cpuUsagePercent}% load
+                {p.system.cpuCoresLogical} threads ·{' '}
+                {p.system.cpuUsagePercent === null || p.system.cpuUsagePercent === undefined
+                  ? 'Load unavailable'
+                  : `${p.system.cpuUsagePercent}% load`}
               </p>
             </div>
             <div data-gsap="stagger-item" className="hl-card rounded-md border border-line bg-surface p-3.5 text-xs">
@@ -1125,9 +1128,13 @@ function ComputerView(p: UnifiedDashboardDataProps) {
         <section data-gsap="reveal" className="hl-card rounded-lg border border-line bg-canvas p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="font-display text-sm font-semibold text-ink">Running Applications</h2>
+              <h2 className="font-display text-sm font-semibold text-ink">
+                {p.mode === 'live' ? 'Hostline-Managed Processes' : 'Sample Processes'}
+              </h2>
               <p className="text-xs text-ink-muted">
-                Hostline-managed sessions vs other desktop apps (unrelated processes are never terminated automatically).
+                {p.mode === 'live'
+                  ? 'Child processes launched directly by Hostline (such as an active tunnel or approved command). This is not a full Windows Task Manager list.'
+                  : 'Simulated process entries showing how Hostline separates managed child sessions from unrelated desktop apps.'}
               </p>
             </div>
             <input
@@ -1233,13 +1240,15 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
       ? 'Not Installed'
       : !t.usableByCurrentUser
         ? 'Needs Permission'
-        : !t.compatible
-          ? 'Version Too Old'
-          : 'Ready';
+        : t.readinessState === 'missing-dependency'
+          ? 'Missing Dependency'
+          : !t.compatible
+            ? 'Version Too Old'
+            : 'Ready';
 
     const stateTone = !t.available
       ? 'text-ink-subtle'
-      : !t.usableByCurrentUser || !t.compatible
+      : !t.usableByCurrentUser || t.readinessState === 'missing-dependency' || !t.compatible
         ? 'text-status-warn'
         : 'text-status-ok';
 
@@ -1255,6 +1264,11 @@ function ToolsAndAppsView(p: UnifiedDashboardDataProps) {
               <span className="font-mono text-[10px] text-ink-subtle">· Custom</span>
             )}
           </div>
+          {t.missingDependencies && t.missingDependencies.length > 0 && (
+            <p className="mt-0.5 text-[11px] text-status-warn">
+              Missing dependency: {t.missingDependencies.join(', ')}
+            </p>
+          )}
           {t.notes && <p className="mt-0.5 text-[11px] text-ink-muted">{t.notes}</p>}
         </td>
         <td className={`px-3 py-3 font-mono text-[11px] whitespace-nowrap ${stateTone}`}>{stateLabel}</td>
@@ -1805,10 +1819,27 @@ function SecurityView(p: UnifiedDashboardDataProps) {
               <h2 className="font-display text-sm font-semibold text-ink">Web AI HTTPS Tunnel Bridge</h2>
               <span
                 className={`font-mono text-[11px] ${
-                  net?.tunnelEnabled ? 'text-status-ok' : net?.tunnelStatus === 'error' ? 'text-status-err' : 'text-ink-subtle'
+                  net?.tunnelStatus === 'connected'
+                    ? 'text-status-ok'
+                    : net?.tunnelStatus === 'failed'
+                      ? 'text-status-err'
+                      : net?.tunnelStatus === 'starting' || net?.tunnelStatus === 'stopping'
+                        ? 'text-status-warn'
+                        : 'text-ink-subtle'
                 }`}
               >
-                · {net?.tunnelEnabled ? 'Connected' : net?.tunnelStatus === 'starting' ? 'Starting...' : 'Off (Loopback only)'}
+                ·{' '}
+                {net?.tunnelStatus === 'connected'
+                  ? 'Connected (HTTPS verified)'
+                  : net?.tunnelStatus === 'starting'
+                    ? 'Starting...'
+                    : net?.tunnelStatus === 'stopping'
+                      ? 'Stopping...'
+                      : net?.tunnelStatus === 'failed'
+                        ? 'Failed'
+                        : net?.tunnelStatus === 'stopped'
+                          ? 'Stopped (Loopback only)'
+                          : 'Disabled (Loopback only)'}
               </span>
             </div>
             <p className="mt-1 max-w-2xl text-xs text-ink-muted">

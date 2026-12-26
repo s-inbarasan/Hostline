@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const AGENT_SCRIPT = path.resolve('agent/hostline-agent.mjs');
 
@@ -270,16 +270,33 @@ async function runTests() {
       });
       assert.equal(badStart.status, 400);
 
-      const okStart = await fetch(`${baseUrl}/api/v1/network/tunnel/start`, {
+      // Unsupported providers must be rejected cleanly
+      const badProvider = await fetch(`${baseUrl}/api/v1/network/tunnel/start`, {
         method: 'POST',
         headers: opHeaders(),
-        body: JSON.stringify({ provider: 'custom-https', customTunnelUrl: 'https://bridge.example.com' }),
+        body: JSON.stringify({ provider: 'cloudflare-named', customTunnelUrl: 'https://127.0.0.1:1' }),
       });
-      assert.equal(okStart.status, 200);
-      const startedBody = (await okStart.json()).data;
-      assert.equal(startedBody.tunnelEnabled, true);
-      assert.equal(startedBody.tunnelStatus, 'connected');
-      assert.equal(startedBody.tunnelEndpoint, 'https://bridge.example.com');
+      assert.equal(badProvider.status, 400);
+
+      const badPatchProvider = await fetch(`${baseUrl}/api/v1/network/tunnel`, {
+        method: 'PATCH',
+        headers: opHeaders(),
+        body: JSON.stringify({ tunnelProvider: 'wireguard-peer' }),
+      });
+      assert.equal(badPatchProvider.status, 400);
+
+      // Unreachable custom HTTPS endpoint must FAIL honestly (never fake connected)
+      const unreachableStart = await fetch(`${baseUrl}/api/v1/network/tunnel/start`, {
+        method: 'POST',
+        headers: opHeaders(),
+        body: JSON.stringify({ provider: 'custom-https', customTunnelUrl: 'https://127.0.0.1:1' }),
+      });
+      assert.equal(unreachableStart.status, 502);
+      const unreachableJson = await unreachableStart.json();
+      assert.equal(unreachableJson.error.code, 'TUNNEL_UNREACHABLE');
+      assert.equal(unreachableJson.error.details.tunnelEnabled, false);
+      assert.equal(unreachableJson.error.details.tunnelStatus, 'failed');
+      assert.ok(unreachableJson.error.details.tunnelLastCheckedAt);
 
       // Forwarded proxy requests to /api/v1/* must be strictly blocked with 403
       const blockedHealth = await fetch(`${baseUrl}/api/v1/health`, {
@@ -313,8 +330,10 @@ async function runTests() {
         headers: opHeaders(),
       });
       assert.equal(stopRes.status, 200);
-      assert.equal((await stopRes.json()).data.tunnelEnabled, false);
-      pass('4. HTTPS tunnel lifecycle & remote /mcp-only proxy isolation work end-to-end');
+      const stopData = (await stopRes.json()).data;
+      assert.equal(stopData.tunnelEnabled, false);
+      assert.equal(stopData.tunnelStatus, 'stopped');
+      pass('4. HTTPS tunnel rejects unsupported providers, probes custom-https honestly, and isolates remote /mcp');
     }
 
     // 5. Paginated fs.list_directory & chunked fs.read_file
@@ -371,6 +390,171 @@ async function runTests() {
         assert.equal(item.json.result.isError, false);
       }
       pass('6. 30 simultaneous multi-client MCP requests complete cleanly under concurrency scheduler');
+    }
+
+    // 7. Strict per-client root isolation (POST & PATCH clientIds)
+    {
+      const isolatedDir = path.join(tmpRoot, 'isolated-claude-only');
+      fs.mkdirSync(isolatedDir, { recursive: true });
+      fs.writeFileSync(path.join(isolatedDir, 'secret.txt'), 'claude-only', 'utf8');
+
+      const codexToken = clientTokens['codex-cli'];
+      const chatgptToken = clientTokens['chatgpt-desktop'];
+
+      const addIso = await fetch(`${baseUrl}/api/v1/roots`, {
+        method: 'POST',
+        headers: opHeaders(),
+        body: JSON.stringify({
+          path: isolatedDir,
+          label: 'Claude Private',
+          access: 'read-only',
+          clientIds: ['claude-desktop'],
+        }),
+      });
+      assert.equal(addIso.status, 201);
+      const isoRootId = (await addIso.json()).data.id;
+
+      // Allowed for claude-desktop
+      const claudeRead = await mcpCall(claudeToken, 501, 'tools/call', {
+        name: 'fs.read_file',
+        arguments: { path: path.join(isolatedDir, 'secret.txt') },
+      });
+      assert.equal(claudeRead.json.result.isError, false);
+
+      // Strictly blocked for codex-cli and chatgpt-desktop
+      const codexRead = await mcpCall(codexToken, 502, 'tools/call', {
+        name: 'fs.read_file',
+        arguments: { path: path.join(isolatedDir, 'secret.txt') },
+      });
+      assert.equal(codexRead.json.result.isError, true);
+      assert.equal(JSON.parse(codexRead.json.result.content[0].text).code, 'PATH_OUTSIDE_ALLOWLIST');
+
+      const chatgptRead = await mcpCall(chatgptToken, 503, 'tools/call', {
+        name: 'fs.read_file',
+        arguments: { path: path.join(isolatedDir, 'secret.txt') },
+      });
+      assert.equal(chatgptRead.json.result.isError, true);
+      assert.equal(JSON.parse(chatgptRead.json.result.content[0].text).code, 'PATH_OUTSIDE_ALLOWLIST');
+
+      // PATCH swaps grant exclusively to codex-cli
+      const swapRes = await fetch(`${baseUrl}/api/v1/roots/${encodeURIComponent(isoRootId)}`, {
+        method: 'PATCH',
+        headers: opHeaders(),
+        body: JSON.stringify({ clientIds: ['codex-cli'] }),
+      });
+      assert.equal(swapRes.status, 200);
+
+      const codexReadAfter = await mcpCall(codexToken, 504, 'tools/call', {
+        name: 'fs.read_file',
+        arguments: { path: path.join(isolatedDir, 'secret.txt') },
+      });
+      assert.equal(codexReadAfter.json.result.isError, false);
+
+      const claudeReadAfter = await mcpCall(claudeToken, 505, 'tools/call', {
+        name: 'fs.read_file',
+        arguments: { path: path.join(isolatedDir, 'secret.txt') },
+      });
+      assert.equal(claudeReadAfter.json.result.isError, true);
+      assert.equal(JSON.parse(claudeReadAfter.json.result.content[0].text).code, 'PATH_OUTSIDE_ALLOWLIST');
+
+      await fetch(`${baseUrl}/api/v1/roots/${encodeURIComponent(isoRootId)}`, {
+        method: 'DELETE',
+        headers: opHeaders(),
+      });
+      pass('7. per-client folder isolation strictly enforces POST/PATCH clientIds across MCP clients');
+    }
+
+    // 8. Honest SystemSnapshot and StorageVolume telemetry contract
+    {
+      const sysRes = await fetch(`${baseUrl}/api/v1/system`, {
+        headers: { Authorization: `Bearer ${operatorToken}` },
+      });
+      assert.equal(sysRes.status, 200);
+      const sys = (await sysRes.json()).data;
+      assert.ok(typeof sys.osBuild === 'string' && sys.osBuild.length > 0);
+      assert.ok(Number.isInteger(sys.cpuCoresLogical) && sys.cpuCoresLogical > 0);
+      assert.equal(sys.cpuCoresPhysical, null);
+      assert.ok(sys.cpuUsagePercent === null || typeof sys.cpuUsagePercent === 'number');
+      assert.ok(typeof sys.windowsUser === 'string' && sys.windowsUser.length > 0);
+      assert.ok(sys.elevationState === 'standard' || sys.elevationState === 'administrator');
+      assert.ok(Array.isArray(sys.detectedRuntimes));
+      assert.ok(typeof sys.collectedAt === 'string');
+
+      const volRes = await fetch(`${baseUrl}/api/v1/storage/volumes`, {
+        headers: { Authorization: `Bearer ${operatorToken}` },
+      });
+      assert.equal(volRes.status, 200);
+      const vols = (await volRes.json()).data;
+      assert.ok(Array.isArray(vols) && vols.length > 0);
+      assert.equal(vols[0].healthStatus, 'Unknown');
+      assert.equal(vols[0].bitLockerEnabled, null);
+      assert.equal(vols[0].readSpeedMBps, null);
+      assert.equal(vols[0].writeSpeedMBps, null);
+      pass('8. GET /api/v1/system and /api/v1/storage/volumes return honest nullable/Unknown telemetry');
+    }
+
+    // 9. One-time pairing code exchange (--create-pairing-code + POST /api/v1/auth/pair)
+    {
+      const gen = spawnSync(process.execPath, [AGENT_SCRIPT, '--data-dir', dataDir, '--create-pairing-code'], {
+        encoding: 'utf8',
+      });
+      assert.equal(gen.status, 0);
+      const code = gen.stdout.trim();
+      assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+
+      // Reject wrong code
+      const badPair = await fetch(`${baseUrl}/api/v1/auth/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'ZZZZ-ZZZZ' }),
+      });
+      assert.equal(badPair.status, 401);
+
+      // Valid code succeeds once
+      const okPair = await fetch(`${baseUrl}/api/v1/auth/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      assert.equal(okPair.status, 200);
+      const pairData = (await okPair.json()).data;
+      assert.equal(pairData.operatorToken, operatorToken);
+      assert.equal(pairData.csrfToken, csrfToken);
+
+      // Reuse must fail
+      const reusePair = await fetch(`${baseUrl}/api/v1/auth/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      assert.equal(reusePair.status, 401);
+
+      // Remote forwarded pair must be blocked
+      const remotePair = await fetch(`${baseUrl}/api/v1/auth/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-host': 'chatgpt.com' },
+        body: JSON.stringify({ code }),
+      });
+      assert.equal(remotePair.status, 403);
+      pass('9. one-time pairing code works once on loopback and blocks reuse or remote access');
+    }
+
+    // 10. Loopback static serving & traversal guard (when dist/index.html is built)
+    if (fs.existsSync(path.resolve('dist/index.html'))) {
+      const liveHtml = await fetch(`${baseUrl}/live`);
+      assert.equal(liveHtml.status, 200);
+      assert.ok((liveHtml.headers.get('content-type') || '').includes('text/html'));
+
+      const remoteLive = await fetch(`${baseUrl}/live`, {
+        headers: { 'x-forwarded-host': 'chatgpt.com' },
+      });
+      assert.equal(remoteLive.status, 403);
+
+      const traversal = await fetch(`${baseUrl}/..%2f..%2fpackage.json`);
+      assert.ok(traversal.status === 400 || traversal.status === 403 || traversal.status === 401);
+      pass('10. loopback agent serves built dist/ SPA routes and blocks traversal/remote access');
+    } else {
+      pass('10. (skipped static HTML assertion because dist/index.html is not built yet)');
     }
 
     console.log(`\nAll ${results.length} Hostline advanced control & concurrency tests passed.`);

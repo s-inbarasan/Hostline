@@ -413,24 +413,36 @@ function runAll() {
     );
     assert.equal(setupRaw.includes('Write-Output "=== Hostline'), false);
 
-    // Controller invariants: 10 options, verified GitHub release + SHA-256 update + rollback, and DataDir propagation
+    // Controller invariants: 6-item main menu, AI Connections & Maintenance submenus, local dashboard URL,
+    // single shared async scan, one-time pairing code, verified GitHub release + SHA-256 update + rollback
     for (const phrase of [
       '1. Start Hostline',
-      '2. Stop Hostline',
-      '3. Restart Hostline',
-      '4. Open Hostline Dashboard',
-      '5. Scan and Sync System Tools',
-      '6. Update Hostline',
-      '7. View Installation Status',
-      '8. Open Logs and Diagnostics',
-      '9. Uninstall Hostline',
-      '0. Exit',
-      '/api/v1/inventory/sync',
+      '2. Open Dashboard',
+      '3. Scan ^& Sync',
+      '4. AI Connections',
+      '5. Maintenance',
+      '6. Exit',
+      '[1] Generate one-time dashboard pairing code',
+      '--create-pairing-code',
+      'http://127.0.0.1:%HL_PORT%/live',
+      '[1] Stop Hostline',
+      '[2] Restart Hostline',
+      '[3] View Installation Status',
+      '[4] Logs, Diagnostics ^& Advanced Vault',
+      '[5] Update Hostline',
+      '[7] Uninstall Hostline',
+      '/api/v1/inventory/scan',
+      'tokens=1,2,3,4',
       'releases/latest',
       '[ROLLBACK]',
     ]) {
       assert.ok(controllerRaw.includes(phrase), `hostline-controller.bat missing expected capability: ${phrase}`);
     }
+    assert.ok(
+      setupRaw.includes('Hostline refuses to install unverified archives.') &&
+        !setupRaw.includes('Continue installing WITHOUT checksum verification?'),
+      'hostline-setup.bat must refuse unverified archives by default'
+    );
 
     // Uninstaller invariants: 4-root discovery, ambiguity refusal, preserve data by default, separate purge prompt
     assert.ok(uninstallRaw.includes('AMBIG|') && uninstallRaw.includes('preserved') && uninstallRaw.includes(':confirm_data_purge'));

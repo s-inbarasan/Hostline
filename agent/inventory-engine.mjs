@@ -340,16 +340,33 @@ function extractVersion(rawText, customRegex = null) {
   return m ? m[0] : null;
 }
 
+const SAFE_WIN_WRAPPER_BASENAMES = new Set(['npm.cmd', 'gradle.bat', 'sdkmanager.bat', 'npx.cmd']);
+
 function execProbe(exePath, args, signal, timeoutMs = 3000) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve({ ok: false, aborted: true, output: '', errorCode: 'CANCELLED' });
       return;
     }
+    const ext = path.extname(exePath).toLowerCase();
+    const base = path.basename(exePath).toLowerCase();
+    const isWinWrapper = process.platform === 'win32' && (ext === '.cmd' || ext === '.bat');
+    if (isWinWrapper && !SAFE_WIN_WRAPPER_BASENAMES.has(base)) {
+      resolve({
+        ok: false,
+        aborted: false,
+        output: '',
+        errorCode: 'WRAPPER_NOT_ALLOWLISTED',
+        errorMessage: `Skipped version probe for unallowlisted batch wrapper: ${base}`,
+      });
+      return;
+    }
     try {
+      const spawnBin = isWinWrapper ? (process.env.ComSpec || 'cmd.exe') : exePath;
+      const spawnArgs = isWinWrapper ? ['/d', '/s', '/c', exePath, ...args.map((a) => String(a).replace(/[&|<>^%]/g, ''))] : args;
       const child = execFile(
-        exePath,
-        args,
+        spawnBin,
+        spawnArgs,
         {
           shell: false,
           timeout: timeoutMs,
@@ -742,6 +759,12 @@ export function createInventoryEngine({
     for (const er of [...extraRoots, ...extraScanRoots]) {
       args.push('-ExtraRoots', String(er));
     }
+    for (const exeName of (targetExeNames || []).slice(0, 128)) {
+      const leaf = path.basename(String(exeName || '').trim());
+      if (/^[a-z0-9._-]{1,80}$/i.test(leaf)) {
+        args.push('-TargetExecutables', leaf);
+      }
+    }
     const res = await execProbe('powershell.exe', args, signal, 45000);
     if (res.aborted) {
       throw Object.assign(new Error('Scan cancelled by operator.'), { code: 'CANCELLED' });
@@ -961,6 +984,33 @@ export function createInventoryEngine({
               progressPercent: pct,
               currentPhase: `Checked ${i + 1} / ${registry.length} tools...`,
             });
+          }
+        }
+
+        // Dependency & readiness evaluation: never show Ready if a required dependency is missing.
+        const availMap = new Map(discoveredTools.map((t) => [t.id, t]));
+        for (const tool of discoveredTools) {
+          const reqDeps = Array.isArray(tool.requiredDependencies) ? tool.requiredDependencies : [];
+          const missingDependencies = reqDeps.filter((depId) => {
+            const dep = availMap.get(depId);
+            return !dep || !dep.available;
+          });
+          tool.missingDependencies = missingDependencies;
+          if (!tool.available) {
+            tool.readinessState = 'missing';
+          } else if (tool.requiresAdditionalPermissions || !tool.usableByCurrentUser) {
+            tool.readinessState = 'permission-required';
+            tool.compatible = false;
+          } else if (!tool.compatible) {
+            tool.readinessState = 'incompatible';
+          } else if (missingDependencies.length > 0) {
+            tool.readinessState = 'missing-dependency';
+            tool.compatible = false;
+            tool.notes = tool.notes
+              ? `${tool.notes} Missing required dependency: ${missingDependencies.join(', ')}.`
+              : `Missing required dependency: ${missingDependencies.join(', ')}.`;
+          } else {
+            tool.readinessState = 'ready';
           }
         }
 

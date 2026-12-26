@@ -149,8 +149,8 @@ export const SERVICE_ICONS: Record<string, ServiceIconMeta> = {
     label: 'Cursor',
     monogram: 'CU',
     accentBg: '#111827',
-    lightUrl: `${CDN_BASE}/cursor.svg`,
-    darkUrl: `${CDN_BASE}/cursor-light.svg`,
+    lightUrl: '/assets/icons/cursor.svg',
+    darkUrl: '/assets/icons/cursor-light.svg',
   },
   github: {
     slug: 'github',

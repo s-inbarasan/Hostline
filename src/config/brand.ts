@@ -17,7 +17,7 @@ export const BRAND = {
     'Connect ChatGPT, Claude, Codex, Gemini, and compatible MCP clients to a Windows workstation through an authenticated, loopback-only local agent.',
   version: '0.5.0',
   protocolVersion: '2025-11-05',
-  mcpTransportSpec: 'Streamable HTTP + stdio bridge',
+  mcpTransportSpec: 'Streamable HTTP (MCP 2025-11-05)',
   releaseChannel: 'Preview',
   releaseDate: '2026-12-18',
   defaultPort: 48721,

@@ -64,7 +64,7 @@ export function NetworkTunnelSection() {
             <div className="flex items-center gap-2.5">
               <ServiceIcon name="cloudflare" size={18} />
               <div className="text-xs">
-                <p className="font-medium text-ink">Optional named tunnel adapter</p>
+                <p className="font-medium text-ink">Optional quick tunnel adapter</p>
                 <p className="text-ink-muted">
                   Provider: <code className="font-mono">{network.tunnelProvider}</code>
                 </p>
@@ -108,7 +108,7 @@ export function NetworkTunnelSection() {
         onConfirm={() => {
           updateNetwork({
             tunnelEnabled: true,
-            tunnelProvider: 'cloudflare-named',
+            tunnelProvider: 'cloudflared-quick',
             tunnelEndpoint: 'https://ws04-preview.example.invalid (simulated)',
           });
           setConfirmEnable(false);

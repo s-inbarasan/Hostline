@@ -99,6 +99,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={() => setMobileOpen((prev) => !prev)}
               aria-expanded={mobileOpen}
+              aria-controls="public-mobile-nav"
               aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-ink transition-colors hover:bg-surface-subtle md:hidden"
             >
@@ -122,6 +123,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             aria-hidden="true"
           />
           <nav
+            id="public-mobile-nav"
             aria-label="Mobile"
             className="relative border-b border-line bg-canvas px-5 py-5 shadow-xl"
           >

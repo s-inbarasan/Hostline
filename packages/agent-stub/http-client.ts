@@ -105,7 +105,7 @@ export class HostlineAgentClient {
           message:
             error instanceof DOMException && error.name === 'AbortError'
               ? 'Local Hostline agent did not respond before timeout.'
-              : 'Native Hostline agent is not reachable on loopback.',
+              : 'Could not reach your local Hostline agent. Confirm Hostline is running (Desktop Controller option 1), or if you opened this page from a public website, allow Local Network Access in your browser or use the local dashboard URL.',
           requestId,
           retryable: true,
         },
@@ -117,6 +117,19 @@ export class HostlineAgentClient {
 
   getHealth() {
     return this.request<{ status: 'healthy'; version: string; uptimeSeconds: number }>('/api/v1/health');
+  }
+
+  pairWithCode(code: string) {
+    return this.request<{
+      operatorToken: string;
+      csrfToken: string;
+      baseUrl: string;
+      pairedAt: string;
+    }>('/api/v1/auth/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code.trim() }),
+    });
   }
 
   getSystemSnapshot() {
@@ -150,9 +163,8 @@ export class HostlineAgentClient {
   }
 
   syncInventory() {
-    return this.request<InventoryScanState>('/api/v1/inventory/sync', {
-      method: 'POST',
-    });
+    // Use async start endpoint so browsers never hit default 8s request timeout.
+    return this.startInventoryScan({ elevated: false });
   }
 
   getVolumes() {

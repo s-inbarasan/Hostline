@@ -63,9 +63,9 @@ export function SystemDiscoverySection() {
           <dl className="mt-3 divide-y divide-line text-xs">
             {[
               ['Processor', system.cpuModel],
-              ['Physical cores', String(system.cpuCoresPhysical)],
+              ['Physical cores', system.cpuCoresPhysical === null ? 'Unavailable' : String(system.cpuCoresPhysical)],
               ['Logical processors', String(system.cpuCoresLogical)],
-              ['Current CPU load', `${system.cpuUsagePercent.toFixed(1)}%`],
+              ['Current CPU load', system.cpuUsagePercent === null ? 'Unavailable' : `${system.cpuUsagePercent.toFixed(1)}%`],
               ['Total memory', formatBytes(system.memoryTotalBytes)],
               ['Used memory', formatBytes(system.memoryUsedBytes)],
               ['Free memory', formatBytes(system.memoryTotalBytes - system.memoryUsedBytes)],

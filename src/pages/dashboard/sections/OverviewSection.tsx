@@ -45,7 +45,7 @@ export function OverviewSection() {
       {/* Flat single-elevation KPI strip */}
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line lg:grid-cols-4">
         {[
-          { label: 'CPU usage', value: `${system.cpuUsagePercent.toFixed(1)}%`, sub: `${system.cpuCoresPhysical}c / ${system.cpuCoresLogical}t` },
+          { label: 'CPU usage', value: system.cpuUsagePercent === null ? 'Unavailable' : `${system.cpuUsagePercent.toFixed(1)}%`, sub: system.cpuCoresPhysical === null ? `${system.cpuCoresLogical}t` : `${system.cpuCoresPhysical}c / ${system.cpuCoresLogical}t` },
           { label: 'Memory in use', value: `${memPct}%`, sub: `${formatBytes(system.memoryUsedBytes)} of ${formatBytes(system.memoryTotalBytes)}` },
           { label: 'AI clients active', value: `${connectedClients} / ${clients.length}`, sub: `${terminals.length} terminals · ${processes.filter((p) => p.managedByHostline).length} managed PIDs` },
           { label: 'Free disk capacity', value: formatBytes(totalFreeBytes, 2), sub: `${volumes.length} discovered volumes` },

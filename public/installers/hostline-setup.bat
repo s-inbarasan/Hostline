@@ -896,23 +896,15 @@ echo     [OK] SHA-256 verified (%HL_SHA256_SOURCE%^).
 exit /b 0
 
 :confirm_unverified_sha
-echo     [WARN] No pinned or published SHA-256 checksum was available for "%HL_RELEASE_REF%".
-echo            Computed SHA-256: %HL_ACTUAL_SHA256%
-call :log "WARN: No checksum available for ref %HL_RELEASE_REF%"
-if "%HL_ALLOW_UNVERIFIED%"=="1" (
-    call :log "WARN: Proceeding with unverified archive because --allow-unverified-branch was passed."
-    echo     [WARN] Proceeding because --allow-unverified-branch was explicitly specified.
-    exit /b 0
-)
-echo            To verify explicitly, re-run with: --sha256 ^<published-64-hex^>
-call :ask_yes_no "  Continue installing WITHOUT checksum verification?" HL_UNVERIFIED_OK
-if "%HL_UNVERIFIED_OK%"=="0" (
-    call :cleanup_tmp
-    call :fail_exit "sha256-unverified" "Stopped before extraction: archive checksum could not be verified."
-    exit /b 1
-)
-call :log "WARN: User explicitly opted to proceed without checksum verification."
-exit /b 0
+echo     [ERROR] No pinned or published SHA-256 checksum was found for "%HL_RELEASE_REF%".
+echo             Computed SHA-256: %HL_ACTUAL_SHA256%
+echo             Hostline refuses to install unverified archives.
+echo             Wait for a signed release with a .sha256 sidecar, or pass:
+echo               --sha256 ^<published-64-hex-checksum^>
+call :log "FAIL: Refused unverified archive for ref %HL_RELEASE_REF% (no checksum available)."
+call :cleanup_tmp
+call :fail_exit "sha256-unverified" "Stopped before extraction: archive checksum could not be verified."
+exit /b 1
 
 :rollback_after_promote_err
 if "%HL_DID_BACKUP%"=="1" if exist "%HL_BACKUP_SRC_DIR%" if not exist "%HL_SOURCE_DIR%" (

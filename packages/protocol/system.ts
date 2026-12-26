@@ -10,8 +10,8 @@ export interface SystemSnapshot {
   kernelVersion: string;
   cpuModel: string;
   cpuCoresLogical: number;
-  cpuCoresPhysical: number;
-  cpuUsagePercent: number;
+  cpuCoresPhysical: number | null;
+  cpuUsagePercent: number | null;
   memoryTotalBytes: number;
   memoryUsedBytes: number;
   uptimeSeconds: number;
@@ -39,15 +39,15 @@ export interface DetectedRuntime {
 export interface StorageVolume {
   driveLetter: string;
   label: string;
-  filesystem: 'NTFS' | 'ReFS' | 'exFAT' | 'FAT32';
-  busType: 'NVMe' | 'SATA' | 'USB' | 'Virtual';
+  filesystem: 'NTFS' | 'ReFS' | 'exFAT' | 'FAT32' | 'Unknown';
+  busType: 'NVMe' | 'SATA' | 'USB' | 'Virtual' | 'Fixed' | 'Unknown';
   totalBytes: number;
   usedBytes: number;
   freeBytes: number;
-  healthStatus: 'Healthy' | 'Warning' | 'Degraded';
-  bitLockerEnabled: boolean;
-  readSpeedMBps: number;
-  writeSpeedMBps: number;
+  healthStatus: 'Healthy' | 'Warning' | 'Degraded' | 'Unknown';
+  bitLockerEnabled: boolean | null;
+  readSpeedMBps: number | null;
+  writeSpeedMBps: number | null;
   allowlistedRootCount: number;
 }
 
@@ -106,6 +106,8 @@ export interface DiscoveredToolRecord {
   source: ToolInventorySource;
   available: boolean;
   compatible: boolean;
+  readinessState?: 'ready' | 'missing-dependency' | 'incompatible' | 'permission-required' | 'missing';
+  missingDependencies?: string[];
   minVersion?: string;
   requiredDependencies: string[];
   capabilities: string[];

@@ -11,7 +11,7 @@ title Hostline Desktop Controller (v0.5.0)
 :: by keeping delayed expansion disabled and delegating path operations cleanly.
 :: ============================================================================
 
-set "HL_DASHBOARD_URL=https://hostline.vercel.app/live"
+set "HL_DASHBOARD_URL="
 set "HL_RELEASES_API=https://api.github.com/repos/s-inbarasan/Hostline/releases/latest"
 set "HL_INSTALL_DIR="
 set "HL_PORT=48721"
@@ -90,38 +90,26 @@ if defined HL_NODE_VER (
 echo.
 echo   ----------------------------------------------------------------------
 echo     1. Start Hostline
-echo     2. Stop Hostline
-echo     3. Restart Hostline
-echo     4. Open Hostline Dashboard
-echo     5. Scan and Sync System Tools
-echo     6. Update Hostline
-echo     7. View Installation Status
-echo     8. Open Logs and Diagnostics
-echo     9. Uninstall Hostline
-echo     T. Web AI HTTPS Tunnel (ChatGPT / Claude Web via cloudflared^)
-echo     W. Open Web AI Setup Page (Copy Connector Values^)
-echo     0. Exit
+echo     2. Open Dashboard
+echo     3. Scan ^& Sync
+echo     4. AI Connections
+echo     5. Maintenance
+echo     6. Exit
 echo   ----------------------------------------------------------------------
 echo.
 
 set "HL_CHOICE="
-set /p "HL_CHOICE=  Select an option [0-9, T, W]: "
+set /p "HL_CHOICE=  Select an option [1-6]: "
 
 if "%HL_CHOICE%"=="1" goto :opt_start
-if "%HL_CHOICE%"=="2" goto :opt_stop
-if "%HL_CHOICE%"=="3" goto :opt_restart
-if "%HL_CHOICE%"=="4" goto :opt_dashboard
-if "%HL_CHOICE%"=="5" goto :opt_scan_sync
-if "%HL_CHOICE%"=="6" goto :opt_update
-if "%HL_CHOICE%"=="7" goto :opt_status
-if "%HL_CHOICE%"=="8" goto :opt_logs
-if "%HL_CHOICE%"=="9" goto :opt_uninstall
-if /i "%HL_CHOICE%"=="T" goto :opt_tunnel
-if /i "%HL_CHOICE%"=="W" goto :opt_web_ai
-if "%HL_CHOICE%"=="0" goto :exit_ctrl
+if "%HL_CHOICE%"=="2" goto :opt_dashboard
+if "%HL_CHOICE%"=="3" goto :opt_scan_sync
+if "%HL_CHOICE%"=="4" goto :opt_connections
+if "%HL_CHOICE%"=="5" goto :opt_maintenance
+if "%HL_CHOICE%"=="6" goto :exit_ctrl
 
 echo.
-echo   [WARN] Invalid choice "%HL_CHOICE%". Enter 0-9, T, or W.
+echo   [WARN] Invalid choice "%HL_CHOICE%". Enter 1-6.
 pause
 goto :menu_loop
 
@@ -171,51 +159,113 @@ goto :menu_loop
 :opt_dashboard
 echo.
 call :refresh_status
+set "HL_LOCAL_DASH=http://127.0.0.1:%HL_PORT%/live"
 if /i "%HL_IS_RUNNING%"=="1" (
     echo   Local Hostline agent is running on http://127.0.0.1:%HL_PORT%.
+    echo   Opening local dashboard %HL_LOCAL_DASH% ...
+    powershell.exe -NoProfile -Command "$u=$env:HL_LOCAL_DASH; try { Start-Process -FilePath $u; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }"
+    if errorlevel 1 (
+        echo   [WARN] Could not launch default browser automatically.
+        echo          Open this URL manually: %HL_LOCAL_DASH%
+    ) else (
+        echo   [OK] Opened local Hostline dashboard in your browser.
+        echo        Use option 4 ^(AI Connections^) to generate a one-time pairing code.
+    )
 ) else (
     echo   [INFO] Local Hostline agent is currently stopped.
-    echo          Starting option 1 first lets /live connect over loopback immediately.
-)
-echo   Opening %HL_DASHBOARD_URL% ...
-powershell.exe -NoProfile -Command "$u=$env:HL_DASHBOARD_URL; try { Start-Process -FilePath $u; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }"
-if errorlevel 1 (
-    echo   [WARN] Could not launch default browser automatically.
-    echo          Open this URL manually: %HL_DASHBOARD_URL%
-) else (
-    echo   [OK] Opened Hostline dashboard in your browser.
-    echo        Use option 8 (reveal DPAPI vault^) when pasting local credentials into /live.
+    echo          Choose option 1 ^(Start Hostline^) first to run the local dashboard.
 )
 echo.
 pause
 goto :menu_loop
 
+:opt_connections
+echo.
+echo   +--------------------------------------------------------------------+
+echo   ^|  Hostline AI Connections                                           ^|
+echo   +--------------------------------------------------------------------+
+echo.
+echo     [1] Generate one-time dashboard pairing code (5 min, single use^)
+echo     [2] Open Web AI Setup Page (ChatGPT / Claude / Gemini compatibility^)
+echo     [3] Manage optional HTTPS Tunnel (cloudflared^)
+echo     [0] Back to main menu
+echo.
+set "HL_CONN_OPT="
+set /p "HL_CONN_OPT=  Choose [0-3]: "
+if "%HL_CONN_OPT%"=="1" (
+    echo.
+    call :verify_prereqs
+    if errorlevel 1 (
+        pause
+        goto :opt_connections
+    )
+    set "HL_PAIR_CODE="
+    for /f "usebackq tokens=*" %%c in (`node "%HL_SOURCE_DIR%\agent\hostline-agent.mjs" --data-dir "%HL_INSTALL_DIR%" --create-pairing-code 2^>nul`) do set "HL_PAIR_CODE=%%c"
+    if defined HL_PAIR_CODE (
+        echo   +----------------------------------------------------------------+
+        echo   ^|  One-Time Pairing Code : %HL_PAIR_CODE%                              ^|
+        echo   +----------------------------------------------------------------+
+        echo   Enter this code in http://127.0.0.1:%HL_PORT%/live
+        echo   Expires in 5 minutes and stops working immediately after one use.
+    ) else (
+        echo   [ERROR] Could not generate a pairing code. Check Node.js and install path.
+    )
+    echo.
+    pause
+    goto :opt_connections
+)
+if "%HL_CONN_OPT%"=="2" goto :opt_web_ai
+if "%HL_CONN_OPT%"=="3" goto :opt_tunnel
+goto :menu_loop
+
+:opt_maintenance
+echo.
+echo   +--------------------------------------------------------------------+
+echo   ^|  Hostline Maintenance                                              ^|
+echo   +--------------------------------------------------------------------+
+echo.
+echo     [1] Stop Hostline
+echo     [2] Restart Hostline
+echo     [3] View Installation Status
+echo     [4] Logs, Diagnostics ^& Advanced Vault
+echo     [5] Update Hostline (requires verified release + SHA-256^)
+echo     [6] Manage optional HTTPS Tunnel
+echo     [7] Uninstall Hostline
+echo     [0] Back to main menu
+echo.
+set "HL_MAINT_OPT="
+set /p "HL_MAINT_OPT=  Choose [0-7]: "
+if "%HL_MAINT_OPT%"=="1" goto :opt_stop
+if "%HL_MAINT_OPT%"=="2" goto :opt_restart
+if "%HL_MAINT_OPT%"=="3" goto :opt_status
+if "%HL_MAINT_OPT%"=="4" goto :opt_logs
+if "%HL_MAINT_OPT%"=="5" goto :opt_update
+if "%HL_MAINT_OPT%"=="6" goto :opt_tunnel
+if "%HL_MAINT_OPT%"=="7" goto :opt_uninstall
+goto :menu_loop
+
 :opt_scan_sync
 echo.
-echo   Scanning system drives, PATH, Program Files, AppData, and Registry...
-echo   (Read-only inspection; personal files and developer tools are never modified.^)
+echo   Scan ^& Sync (read-only system tool inventory^)
+echo   Personal files and developer tools are never modified.
 echo.
+call :refresh_status
+if /i "%HL_IS_RUNNING%"=="1" (
+    echo   Triggering single shared async scan on running Hostline agent...
+    powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; $vRaw = & node (Join-Path $env:HL_SOURCE_DIR 'agent\hostline-agent.mjs') --data-dir $env:HL_INSTALL_DIR --reveal-vault 2>$null | Out-String; if (-not $vRaw) { Write-Output '  [INFO] Vault unavailable; open Dashboard (option 2) and click Scan & Sync.'; exit 0 }; $creds = $vRaw | ConvertFrom-Json; $hdrs = @{ Authorization = ('Bearer ' + $creds.operatorToken); 'X-Hostline-CSRF' = $creds.csrfToken; 'Content-Type' = 'application/json' }; $url = 'http://127.0.0.1:' + $env:HL_PORT + '/api/v1/inventory/scan'; $resp = Invoke-RestMethod -Uri $url -Method Post -Headers $hdrs -Body '{}' -TimeoutSec 15; if ($resp.ok) { Write-Output '  [OK] Async Scan & Sync started. Follow live progress in Dashboard (option 2).' } } catch { Write-Output ('  [WARN] Could not start live scan: ' + $_.Exception.Message) }"
+    echo.
+    pause
+    goto :menu_loop
+)
 if not exist "%HL_SOURCE_DIR%\agent\hostline-inventory.ps1" (
     echo   [ERROR] Inventory helper not found at "%HL_SOURCE_DIR%\agent\hostline-inventory.ps1".
     pause
     goto :menu_loop
 )
-powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; $invRaw = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $env:HL_INVENTORY_PS1 | Out-String; $inv = $invRaw | ConvertFrom-Json; $drives = @($inv.drives); $cands = @($inv.candidates); $skipped = @($inv.skippedLocations); $reg = @($inv.registryApps); Write-Output ('  Drives inspected   : ' + $drives.Count + ' (' + (($drives | ForEach-Object { $_.name + $(if($_.accessible){''}else{' [skipped]'}) }) -join ', ') + ')'); Write-Output ('  Locations scanned  : ' + $inv.locationsScanned); Write-Output ('  Candidate binaries : ' + $cands.Count); Write-Output ('  Registry entries   : ' + $reg.Count); if ($skipped.Count -gt 0) { Write-Output ('  [WARN] Skipped due to permissions/flags (' + $skipped.Count + '):'); $skipped | Select-Object -First 8 | ForEach-Object { Write-Output ('    - ' + $_.path + ' (' + $_.code + ')') }; Write-Output '    Mark scan as partial=true in dashboard or run optional elevated scan from /live.' } else { Write-Output '  [OK] All scanned roots accessible without permission skips.' }"
-set "HL_SCAN_RC=%errorlevel%"
-if not "%HL_SCAN_RC%"=="0" (
-    echo   [ERROR] System inventory helper failed.
-    pause
-    goto :menu_loop
-)
-echo.
-echo   Checking if local Hostline agent is running to sync dashboard cache...
-call :refresh_status
-if /i "%HL_IS_RUNNING%"=="1" (
-    powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; $vRaw = & node (Join-Path $env:HL_SOURCE_DIR 'agent\hostline-agent.mjs') --data-dir $env:HL_INSTALL_DIR --reveal-vault 2>$null | Out-String; if (-not $vRaw) { Write-Output '  [INFO] Could not unseal vault automatically; trigger Scan & Sync from /live dashboard.'; exit 0 }; $creds = $vRaw | ConvertFrom-Json; $hdrs = @{ Authorization = ('Bearer ' + $creds.operatorToken); 'X-Hostline-CSRF' = $creds.csrfToken }; $url = 'http://127.0.0.1:' + $env:HL_PORT + '/api/v1/inventory/sync'; $resp = Invoke-RestMethod -Uri $url -Method Post -Headers $hdrs -TimeoutSec 60; if ($resp.ok) { $d = $resp.data; $avail = @($d.tools | Where-Object { $_.available }).Count; Write-Output ('  [OK] Synced ' + $avail + ' tools with live agent (partial=' + $d.partial + ', new=' + @($d.diff.newlyInstalled).Count + ', updated=' + @($d.diff.updated).Count + ', missing=' + @($d.diff.missing).Count + ').') } } catch { Write-Output ('  [WARN] Live agent sync skipped: ' + $_.Exception.Message) }"
-) else (
-    echo   [INFO] Hostline agent is stopped. Start option 1 and use "Scan & Sync" in the dashboard,
-    echo          or start Hostline now to persist cached inventory automatically.
-)
+echo   Agent is stopped — running one read-only scan locally...
+powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; $invRaw = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $env:HL_INVENTORY_PS1 | Out-String; $inv = $invRaw | ConvertFrom-Json; $drives = @($inv.drives); $cands = @($inv.candidates); $skipped = @($inv.skippedLocations); $reg = @($inv.registryApps); Write-Output ('  Drives inspected   : ' + $drives.Count + ' (' + (($drives | ForEach-Object { $_.name + $(if($_.accessible){''}else{' [skipped]'}) }) -join ', ') + ')'); Write-Output ('  Locations scanned  : ' + $inv.locationsScanned); Write-Output ('  Candidate binaries : ' + $cands.Count); Write-Output ('  Registry entries   : ' + $reg.Count); if ($skipped.Count -gt 0) { Write-Output ('  [WARN] Skipped due to permissions/flags (' + $skipped.Count + '):'); $skipped | Select-Object -First 8 | ForEach-Object { Write-Output ('    - ' + $_.path + ' (' + $_.code + ')') } } else { Write-Output '  [OK] All scanned roots accessible without permission skips.' }"
+if errorlevel 1 echo   [ERROR] System inventory helper failed.
+echo   Start Hostline (option 1) to sync tool inventory into the live dashboard cache.
 echo.
 pause
 goto :menu_loop
@@ -237,7 +287,7 @@ set "HL_UPD_ZIP_URL="
 set "HL_UPD_SHA_URL="
 set "HL_UPD_EXPECTED_SHA="
 
-for /f "usebackq tokens=1,2,3 delims=|" %%a in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $hdrs = @{ 'User-Agent' = ('Hostline-Controller/' + $env:HL_CTRL_VER); 'Accept' = 'application/vnd.github+json' }; $rel = Invoke-RestMethod -Uri $env:HL_RELEASES_API -Headers $hdrs -TimeoutSec 20 -ErrorAction Stop; $tag = [string]$rel.tag_name; if (-not $tag -or $tag -notmatch '^[A-Za-z0-9._\-]{1,64}$') { throw 'Invalid release tag returned by GitHub API.' }; $zipUrl = 'https://github.com/s-inbarasan/Hostline/archive/refs/tags/' + $tag + '.zip'; $shaAsset = $rel.assets | Where-Object { $_.name -match '\.sha256$' } | Select-Object -First 1; $shaUrl = if ($shaAsset) { [string]$shaAsset.browser_download_url } else { 'https://github.com/s-inbarasan/Hostline/releases/download/' + $tag + '/Hostline-' + $tag + '.zip.sha256' }; Write-Output ('OK|' + $tag + '|' + $zipUrl + '|' + $shaUrl) } catch { Write-Output ('ERR|' + ($_.Exception.Message -replace '[\r\n\|]+',' ') + '|-') }" 2^>nul`) do (
+for /f "usebackq tokens=1,2,3,4 delims=|" %%a in (`powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $hdrs = @{ 'User-Agent' = ('Hostline-Controller/' + $env:HL_CTRL_VER); 'Accept' = 'application/vnd.github+json' }; $rel = Invoke-RestMethod -Uri $env:HL_RELEASES_API -Headers $hdrs -TimeoutSec 20 -ErrorAction Stop; $tag = [string]$rel.tag_name; if (-not $tag -or $tag -notmatch '^[A-Za-z0-9._\-]{1,64}$') { throw 'Invalid release tag returned by GitHub API.' }; $zipUrl = 'https://github.com/s-inbarasan/Hostline/archive/refs/tags/' + $tag + '.zip'; $shaAsset = $rel.assets | Where-Object { $_.name -match '\.sha256$' } | Select-Object -First 1; $shaUrl = if ($shaAsset) { [string]$shaAsset.browser_download_url } else { 'https://github.com/s-inbarasan/Hostline/releases/download/' + $tag + '/Hostline-' + $tag + '.zip.sha256' }; Write-Output ('OK|' + $tag + '|' + $zipUrl + '|' + $shaUrl) } catch { Write-Output ('ERR|' + ($_.Exception.Message -replace '[\r\n\|]+',' ') + '|-|-') }" 2^>nul`) do (
     if "%%a"=="OK" (
         set "HL_UPD_TAG=%%b"
         set "HL_UPD_ZIP_URL=%%c"

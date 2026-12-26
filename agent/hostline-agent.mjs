@@ -21,6 +21,7 @@
  */
 
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -70,6 +71,7 @@ function parseArgs(argv) {
     tokenFile: null,
     exportPlaintextCredentials: false,
     revealVault: false,
+    createPairingCode: false,
     quiet: false,
   };
 
@@ -96,6 +98,7 @@ function parseArgs(argv) {
     } else if (arg === '--token-file' && argv[i + 1]) opts.tokenFile = path.resolve(argv[++i]);
     else if (arg === '--export-plaintext-credentials') opts.exportPlaintextCredentials = true;
     else if (arg === '--reveal-vault') opts.revealVault = true;
+    else if (arg === '--create-pairing-code') opts.createPairingCode = true;
     else if (arg === '--quiet') opts.quiet = true;
     else if (arg === '--help' || arg === '-h') {
       console.log(`Hostline Local MCP Agent v${AGENT_VERSION}
@@ -117,6 +120,7 @@ Options:
   --token-file <path>             Explicit opt-in plaintext credentials export path (0600 / ACL)
   --export-plaintext-credentials  Explicit opt-in plaintext runtime-credentials.json in dataDir
   --reveal-vault                  Unseal vault.dpapi.json via Windows DPAPI and print to stdout
+  --create-pairing-code           Generate a single-use 5-minute pairing code for the local dashboard
   --quiet                         Suppress informational stdout logs`);
       process.exit(0);
     }
@@ -223,6 +227,7 @@ const savedRootMetaMap = new Map(
     : []
 );
 
+const explicitRootClientIdsIds = new Set();
 for (const [idx, root] of config.allowRoots.entries()) {
   fs.mkdirSync(root, { recursive: true });
   const realRoot = fs.realpathSync(root);
@@ -231,13 +236,16 @@ for (const [idx, root] of config.allowRoots.entries()) {
   if (canonicalRoots.some((r) => (process.platform === 'win32' ? r.path.toLowerCase() : r.path) === cmpKey)) {
     continue;
   }
+  const rootId = meta?.id || (canonicalRoots.length === 0 ? 'root-primary' : `root-${idx + 1}`);
+  const hasExplicitClients = Array.isArray(meta?.clientIds);
+  if (hasExplicitClients) explicitRootClientIdsIds.add(rootId);
   canonicalRoots.push({
-    id: meta?.id || (canonicalRoots.length === 0 ? 'root-primary' : `root-${idx + 1}`),
+    id: rootId,
     label: meta?.label || path.basename(realRoot) || realRoot,
     path: realRoot,
     access: meta?.access === 'read-only' ? 'read-only' : 'read-write',
     allowDelete: meta?.allowDelete === false ? false : true,
-    clientIds: Array.isArray(meta?.clientIds) ? meta.clientIds : [],
+    clientIds: hasExplicitClients ? meta.clientIds.filter((c) => typeof c === 'string') : [],
     addedAt: meta?.addedAt || new Date().toISOString(),
   });
 }
@@ -246,6 +254,8 @@ const auditFile = path.join(config.dataDir, 'audit.jsonl');
 const agentLogFile = path.join(logsDir, 'agent.log');
 const stateFile = path.join(config.dataDir, 'state.json');
 const dpapiVaultFile = path.join(config.dataDir, 'vault.dpapi.json');
+const pairingFile = path.join(config.dataDir, 'pairing.json');
+const distDir = path.resolve(__dirname, '..', 'dist');
 const plaintextExportEnabled = Boolean(config.tokenFile || config.exportPlaintextCredentials);
 const credentialsFile = config.tokenFile
   ? config.tokenFile
@@ -379,6 +389,24 @@ if (config.revealVault) {
   process.exit(0);
 }
 
+// Handle single-use pairing code creation before binding any TCP port
+const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const PAIRING_TTL_MS = 5 * 60 * 1000;
+const PAIRING_MAX_ATTEMPTS = 5;
+
+function normalizePairingCode(raw) {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function generatePairingCodeString() {
+  const bytes = crypto.randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i += 1) {
+    out += PAIRING_ALPHABET[bytes[i] % PAIRING_ALPHABET.length];
+  }
+  return `${out.slice(0, 4)}-${out.slice(4, 8)}`;
+}
+
 function writeAtomicPrivateFile(targetPath, content) {
   const dir = path.dirname(targetPath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -398,6 +426,22 @@ function writeAtomicPrivateFile(targetPath, content) {
   }
   fs.renameSync(tmpPath, targetPath);
   hardenFileAcl(targetPath);
+}
+
+if (config.createPairingCode) {
+  const code = generatePairingCodeString();
+  const normalized = normalizePairingCode(code);
+  const codeHash = crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+  const nowMs = Date.now();
+  const record = {
+    codeHash,
+    createdAt: new Date(nowMs).toISOString(),
+    expiresAtMs: nowMs + PAIRING_TTL_MS,
+    attempts: 0,
+  };
+  writeAtomicPrivateFile(pairingFile, JSON.stringify(record, null, 2));
+  process.stdout.write(code + '\n');
+  process.exit(0);
 }
 
 // --- Secret redaction & crypto ---
@@ -549,13 +593,14 @@ const WEB_AI_DEFAULT_ORIGINS = [
 
 const networkState = {
   tunnelEnabled: false,
-  tunnelProvider: ['cloudflared-quick', 'cloudflare-named', 'custom-https', 'wireguard-peer'].includes(fileConfig?.tunnel?.provider)
+  tunnelProvider: ['cloudflared-quick', 'custom-https'].includes(fileConfig?.tunnel?.provider)
     ? fileConfig.tunnel.provider
     : 'none',
   tunnelEndpoint: null,
   tunnelStatus: 'disabled',
   tunnelLastError: null,
   tunnelStartedAt: null,
+  tunnelLastCheckedAt: null,
   customTunnelUrl: typeof fileConfig?.tunnel?.customUrl === 'string' ? fileConfig.tunnel.customUrl : null,
   webAiOrigins: Array.isArray(fileConfig?.tunnel?.webAiOrigins) ? fileConfig.tunnel.webAiOrigins : [],
   childProcess: null,
@@ -920,7 +965,7 @@ function createClientEntry(spec, existingPersisted = null) {
         allowedToolCategories: Array.isArray(existingPersisted.allowedToolCategories)
           ? existingPersisted.allowedToolCategories
           : spec.allowedToolCategories,
-        allowedRootIds: canonicalRoots.map((r) => r.id),
+        allowedRootIds: [],
         lastHeartbeatAt: existingPersisted.lastHeartbeatAt || now,
         totalCalls: Number(existingPersisted.totalCalls || 0),
         errorRatePercent: Number(existingPersisted.errorRatePercent || 0),
@@ -954,7 +999,7 @@ function createClientEntry(spec, existingPersisted = null) {
       queueDepth: 0,
       maxConcurrentCalls: 4,
       allowedToolCategories: spec.allowedToolCategories,
-      allowedRootIds: canonicalRoots.map((r) => r.id),
+      allowedRootIds: [],
       lastHeartbeatAt: now,
       totalCalls: 0,
       errorRatePercent: 0,
@@ -1034,6 +1079,125 @@ for (const custom of persistedById.values()) {
     custom
   );
   clients.set(custom.clientId, entry);
+}
+
+// Reconcile per-client root allowlists strictly from each root's clientIds.
+function syncClientAllowedRoots() {
+  for (const [cid, entry] of clients.entries()) {
+    entry.record.allowedRootIds = canonicalRoots
+      .filter((r) => Array.isArray(r.clientIds) && r.clientIds.includes(cid))
+      .map((r) => r.id);
+  }
+}
+
+for (const root of canonicalRoots) {
+  if (!explicitRootClientIdsIds.has(root.id)) {
+    root.clientIds = Array.from(clients.keys());
+  }
+}
+syncClientAllowedRoots();
+
+// CPU delta sampling for honest SystemSnapshot telemetry (never hardcode 0)
+function sampleCpuTotals() {
+  const cpus = os.cpus();
+  if (!Array.isArray(cpus) || cpus.length === 0) return null;
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    const t = cpu.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  return { idle, total };
+}
+
+let prevCpuSample = sampleCpuTotals();
+function measureCpuUsagePercent() {
+  const current = sampleCpuTotals();
+  if (!current || !prevCpuSample) {
+    prevCpuSample = current;
+    return null;
+  }
+  const totalDelta = current.total - prevCpuSample.total;
+  const idleDelta = current.idle - prevCpuSample.idle;
+  prevCpuSample = current;
+  if (totalDelta <= 0) return null;
+  const pct = ((totalDelta - idleDelta) / totalDelta) * 100;
+  return Math.max(0, Math.min(100, Math.round(pct * 10) / 10));
+}
+
+// In-memory rate limit for loopback pairing code exchanges
+const pairingRateState = { failedAttempts: 0, windowStartMs: 0 };
+
+const STATIC_MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.bat': 'application/octet-stream',
+  '.map': 'application/json; charset=utf-8',
+};
+
+function tryServeLoopbackStatic(req, res, pathname) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (pathname.startsWith('/api/') || pathname === '/mcp') return false;
+  if (!fs.existsSync(path.join(distDir, 'index.html'))) return false;
+
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    res.statusCode = 400;
+    res.end('Bad Request');
+    return true;
+  }
+  if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
+    res.statusCode = 400;
+    res.end('Bad Request');
+    return true;
+  }
+
+  const normalizedRel = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+  const candidate = path.resolve(distDir, normalizedRel);
+  if (candidate !== distDir && !candidate.startsWith(distDir + path.sep)) {
+    res.statusCode = 403;
+    res.end('Forbidden');
+    return true;
+  }
+
+  const hasExt = path.extname(candidate).length > 0;
+  let targetFile = null;
+  if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+    targetFile = candidate;
+  } else if (!hasExt) {
+    targetFile = path.join(distDir, 'index.html');
+  } else {
+    return false;
+  }
+
+  const ext = path.extname(targetFile).toLowerCase();
+  const contentType = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
+  res.statusCode = 200;
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', ext === '.html' ? 'no-cache' : normalizedRel.startsWith('assets/') ? 'public, max-age=3600' : 'no-cache');
+  if (req.method === 'HEAD') {
+    res.end();
+    return true;
+  }
+  const data = fs.readFileSync(targetFile);
+  res.end(data);
+  return true;
 }
 
 // --- Logging, audit, and SSE broadcasting ---
@@ -2820,9 +2984,75 @@ const server = http.createServer(async (req, res) => {
         activeRequests: concurrencyState.activeRequests,
         queuedRequests: concurrencyState.queuedRequests,
         tunnelEnabled: networkState.tunnelEnabled,
+        tunnelStatus: networkState.tunnelStatus,
       },
       requestId
     );
+  }
+
+  // Loopback-only single-use pairing code exchange (keeps DPAPI vault sealed)
+  if (req.method === 'POST' && pathname === '/api/v1/auth/pair') {
+    if (isForwardedOrNonLoopbackHost) {
+      return sendError(res, 403, 'PERMISSION_DENIED', 'Pairing is loopback-only.', requestId);
+    }
+    const nowMs = Date.now();
+    if (nowMs - pairingRateState.windowStartMs > 60_000) {
+      pairingRateState.failedAttempts = 0;
+      pairingRateState.windowStartMs = nowMs;
+    }
+    if (pairingRateState.failedAttempts >= PAIRING_MAX_ATTEMPTS) {
+      return sendError(res, 429, 'RATE_LIMITED', 'Too many invalid pairing attempts. Wait 60 seconds and generate a new pairing code.', requestId, true);
+    }
+    try {
+      const parsed = await readJsonBody(req);
+      const rawCode = normalizePairingCode(parsed.value?.code || '');
+      if (!rawCode || rawCode.length !== 8) {
+        pairingRateState.failedAttempts += 1;
+        return sendError(res, 400, 'INVALID_REQUEST', 'Enter the 8-character pairing code from Hostline Controller.', requestId);
+      }
+      if (!fs.existsSync(pairingFile)) {
+        pairingRateState.failedAttempts += 1;
+        return sendError(res, 401, 'AUTH_REQUIRED', 'No active pairing code exists. Generate one in Hostline Controller (AI Connections or Maintenance).', requestId);
+      }
+      let stored;
+      try {
+        stored = JSON.parse(fs.readFileSync(pairingFile, 'utf8'));
+      } catch {
+        try { fs.unlinkSync(pairingFile); } catch { /* ignore */ }
+        return sendError(res, 401, 'AUTH_REQUIRED', 'Pairing code file is invalid. Generate a new code.', requestId);
+      }
+      if (!stored?.codeHash || !Number.isFinite(stored?.expiresAtMs) || Date.now() > stored.expiresAtMs) {
+        try { fs.unlinkSync(pairingFile); } catch { /* ignore */ }
+        return sendError(res, 401, 'AUTH_EXPIRED', 'Pairing code expired. Generate a new code in Hostline Controller.', requestId);
+      }
+      if (!timingSafeMatch(rawCode, stored.codeHash)) {
+        pairingRateState.failedAttempts += 1;
+        const attempts = Number(stored.attempts || 0) + 1;
+        if (attempts >= PAIRING_MAX_ATTEMPTS) {
+          try { fs.unlinkSync(pairingFile); } catch { /* ignore */ }
+        } else {
+          try { writeAtomicPrivateFile(pairingFile, JSON.stringify({ ...stored, attempts }, null, 2)); } catch { /* ignore */ }
+        }
+        appendAudit('warning', 'browser', 'operator.pair_failed', 'Invalid pairing code', 'blocked', requestId);
+        return sendError(res, 401, 'AUTH_REQUIRED', 'Invalid pairing code.', requestId);
+      }
+      // Single-use consumption
+      try { fs.unlinkSync(pairingFile); } catch { /* ignore */ }
+      pairingRateState.failedAttempts = 0;
+      appendAudit('info', 'browser', 'operator.paired', 'One-time pairing code consumed', 'allowed', requestId);
+      return sendOk(
+        res,
+        {
+          operatorToken,
+          csrfToken,
+          baseUrl: `http://${config.host}:${boundPort}`,
+          pairedAt: new Date().toISOString(),
+        },
+        requestId
+      );
+    } catch (err) {
+      return sendError(res, err?.status || 400, err?.code || 'INVALID_REQUEST', err?.message || 'Pairing failed.', requestId);
+    }
   }
 
   if (pathname === '/mcp') {
@@ -2852,6 +3082,11 @@ const server = http.createServer(async (req, res) => {
     }
     res.setHeader('Allow', 'POST, GET, DELETE');
     return sendError(res, 405, 'INVALID_REQUEST', 'Method not allowed on /mcp.', requestId);
+  }
+
+  // Loopback-only static hosting for the local Hostline dashboard (dist/)
+  if (!isForwardedOrNonLoopbackHost && tryServeLoopbackStatic(req, res, pathname)) {
+    return;
   }
 
   // Operator auth (and CSRF for state changes)
@@ -2901,29 +3136,43 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && pathname === '/api/v1/system') {
+    const inv = inventoryEngine.getStatus();
+    const detectedRuntimes = Array.isArray(inv?.tools)
+      ? inv.tools
+          .filter((t) => t.category === 'runtimes' && t.version)
+          .slice(0, 12)
+          .map((t) => `${t.name} ${t.version}`)
+      : [];
+    const totalMem = os.totalmem();
+    const freeMem = os.freemem();
+    const isAdmin =
+      process.platform === 'win32'
+        ? Boolean(inv?.lastScanElevated)
+        : typeof process.getuid === 'function' && process.getuid() === 0;
     return sendOk(
       res,
       {
         hostname: os.hostname(),
         osName: process.platform === 'win32' ? 'Windows' : os.type(),
-        osVersion: os.release(),
-        buildNumber: process.version,
+        osBuild: os.release(),
+        kernelVersion: process.version,
         architecture: process.arch === 'arm64' ? 'arm64' : 'x64',
-        cpuModel: os.cpus()[0]?.model || 'Unknown CPU',
-        cpuCores: os.cpus().length,
-        cpuUsagePercent: 0,
-        memoryTotalBytes: os.totalmem(),
-        memoryUsedBytes: os.totalmem() - os.freemem(),
         uptimeSeconds: Math.floor(os.uptime()),
-        agentVersion: AGENT_VERSION,
-        agentStartedAt: startedAtIso,
-        loopbackEndpoint: `http://${config.host}:${boundPort}`,
-        detectedClients: Array.from(clients.values()).map((c) => c.record.displayName),
+        cpuModel: os.cpus()[0]?.model || 'Unknown CPU',
+        cpuCoresPhysical: null,
+        cpuCoresLogical: os.cpus().length,
+        cpuUsagePercent: measureCpuUsagePercent(),
+        memoryTotalBytes: totalMem,
+        memoryUsedBytes: Math.max(0, totalMem - freeMem),
+        windowsUser: os.userInfo().username || process.env.USERNAME || process.env.USER || 'Unknown',
+        elevationState: isAdmin ? 'administrator' : 'standard',
+        detectedRuntimes,
         activeRequests: concurrencyState.activeRequests,
         queuedRequests: concurrencyState.queuedRequests,
         maxConcurrentRequests: concurrencyState.maxConcurrentRequests,
         maxQueuedRequests: concurrencyState.maxQueuedRequests,
         sleepTimeoutMinutes: cachedSleepTimeoutMinutes,
+        collectedAt: new Date().toISOString(),
       },
       requestId
     );
@@ -3007,22 +3256,26 @@ const server = http.createServer(async (req, res) => {
     if (Array.isArray(inv.drivesInspected) && inv.drivesInspected.length > 0) {
       return sendOk(
         res,
-        inv.drivesInspected.map((d) => ({
-          driveLetter: d.name,
-          label: d.label || d.driveType,
-          filesystem: d.filesystem || 'NTFS',
-          busType: d.driveType || 'Fixed',
-          totalBytes: d.totalBytes || 0,
-          usedBytes: Math.max(0, (d.totalBytes || 0) - (d.freeBytes || 0)),
-          freeBytes: d.freeBytes || 0,
-          healthStatus: d.accessible ? 'Healthy' : 'Warning',
-          bitLockerEnabled: false,
-          readSpeedMBps: 0,
-          writeSpeedMBps: 0,
-          allowlistedRootCount: canonicalRoots.filter((r) =>
-            r.path.toLowerCase().startsWith(String(d.name || '').toLowerCase())
-          ).length,
-        })),
+        inv.drivesInspected.map((d) => {
+          const validFs = ['NTFS', 'ReFS', 'exFAT', 'FAT32'].includes(d.filesystem) ? d.filesystem : 'Unknown';
+          const validBus = ['NVMe', 'SATA', 'USB', 'Network', 'Virtual', 'Fixed'].includes(d.driveType) ? d.driveType : 'Unknown';
+          return {
+            driveLetter: d.name,
+            label: d.label || d.driveType || 'Local Volume',
+            filesystem: validFs,
+            busType: validBus,
+            totalBytes: Number(d.totalBytes || 0),
+            usedBytes: Math.max(0, Number(d.totalBytes || 0) - Number(d.freeBytes || 0)),
+            freeBytes: Number(d.freeBytes || 0),
+            healthStatus: d.accessible ? 'Unknown' : 'Warning',
+            bitLockerEnabled: null,
+            readSpeedMBps: null,
+            writeSpeedMBps: null,
+            allowlistedRootCount: canonicalRoots.filter((r) =>
+              r.path.toLowerCase().startsWith(String(d.name || '').toLowerCase())
+            ).length,
+          };
+        }),
         requestId
       );
     }
@@ -3031,15 +3284,15 @@ const server = http.createServer(async (req, res) => {
       canonicalRoots.map((r) => ({
         driveLetter: path.parse(r.path).root || r.path,
         label: r.label,
-        filesystem: 'NTFS',
-        busType: 'Fixed',
+        filesystem: 'Unknown',
+        busType: 'Unknown',
         totalBytes: 0,
         usedBytes: 0,
         freeBytes: 0,
-        healthStatus: 'Healthy',
-        bitLockerEnabled: false,
-        readSpeedMBps: 0,
-        writeSpeedMBps: 0,
+        healthStatus: 'Unknown',
+        bitLockerEnabled: null,
+        readSpeedMBps: null,
+        writeSpeedMBps: null,
         allowlistedRootCount: 1,
       })),
       requestId
@@ -3109,27 +3362,24 @@ const server = http.createServer(async (req, res) => {
       if (existing) {
         return sendError(res, 409, 'CONFLICT', `Folder "${realPath}" is already allowlisted as ${existing.label}.`, requestId);
       }
+      const requestedClientIds = Array.isArray(parsed.value?.clientIds)
+        ? Array.from(new Set(parsed.value.clientIds.filter((c) => typeof c === 'string' && clients.has(c))))
+        : Array.from(clients.keys());
       const newRoot = {
         id: `root-${crypto.randomBytes(4).toString('hex')}`,
         label: String(parsed.value?.label || path.basename(realPath) || realPath).slice(0, 80),
         path: realPath,
         access: parsed.value?.access === 'read-write' ? 'read-write' : 'read-only',
         allowDelete: parsed.value?.access === 'read-write' ? Boolean(parsed.value?.allowDelete) : false,
-        clientIds: Array.isArray(parsed.value?.clientIds)
-          ? parsed.value.clientIds.filter((c) => typeof c === 'string')
-          : Array.from(clients.keys()),
+        clientIds: requestedClientIds,
         addedAt: new Date().toISOString(),
       };
       canonicalRoots.push(newRoot);
       policy.allowedRoots = canonicalRoots.map((r) => r.path);
-      for (const c of clients.values()) {
-        if (!c.record.allowedRootIds.includes(newRoot.id)) {
-          c.record.allowedRootIds.push(newRoot.id);
-        }
-      }
+      syncClientAllowedRoots();
       persistAgentConfig();
       persistState();
-      appendAudit('info', 'operator', 'roots.added', `${newRoot.path} (${newRoot.access})`, 'allowed', requestId);
+      appendAudit('info', 'operator', 'roots.added', `${newRoot.path} (${newRoot.access}; clients: ${newRoot.clientIds.length})`, 'allowed', requestId);
       emitEvent('roots.updated', canonicalRoots);
       return sendOk(res, newRoot, requestId, 201);
     } catch (err) {
@@ -3154,10 +3404,12 @@ const server = http.createServer(async (req, res) => {
         target.allowDelete = target.access === 'read-write' ? body.allowDelete : false;
       }
       if (Array.isArray(body.clientIds)) {
-        target.clientIds = body.clientIds.filter((c) => typeof c === 'string');
+        target.clientIds = Array.from(new Set(body.clientIds.filter((c) => typeof c === 'string' && clients.has(c))));
+        syncClientAllowedRoots();
+        persistState();
       }
       persistAgentConfig();
-      appendAudit('warning', 'operator', 'roots.updated', `${target.path} (${target.access})`, 'allowed', requestId);
+      appendAudit('warning', 'operator', 'roots.updated', `${target.path} (${target.access}; clients: ${target.clientIds.length})`, 'allowed', requestId);
       emitEvent('roots.updated', canonicalRoots);
       return sendOk(res, target, requestId);
     } catch (err) {
@@ -3174,9 +3426,7 @@ const server = http.createServer(async (req, res) => {
     }
     const [removed] = canonicalRoots.splice(idx, 1);
     policy.allowedRoots = canonicalRoots.map((r) => r.path);
-    for (const c of clients.values()) {
-      c.record.allowedRootIds = c.record.allowedRootIds.filter((id) => id !== rootId);
-    }
+    syncClientAllowedRoots();
     persistAgentConfig();
     persistState();
     appendAudit('warning', 'operator', 'roots.removed', removed.path, 'allowed', requestId);
@@ -3281,7 +3531,17 @@ const server = http.createServer(async (req, res) => {
         iconSlug: String(body?.iconSlug || 'mcp'),
         allowedToolCategories: allowedCategories.length ? allowedCategories : ['system'],
       });
+      const requestedRootIds = Array.isArray(body?.allowedRootIds)
+        ? body.allowedRootIds.filter((id) => typeof id === 'string')
+        : [];
+      for (const root of canonicalRoots) {
+        if (requestedRootIds.includes(root.id) && !root.clientIds.includes(clientId)) {
+          root.clientIds.push(clientId);
+        }
+      }
       clients.set(clientId, created);
+      syncClientAllowedRoots();
+      persistAgentConfig();
       persistState();
       appendAudit('info', 'operator', 'client.created', displayName, 'allowed', requestId);
       emitEvent('client.connected', created.record, { clientId });
@@ -3496,7 +3756,16 @@ const server = http.createServer(async (req, res) => {
     try {
       const parsed = await readJsonBody(req);
       const body = parsed.value || {};
-      if (['none', 'cloudflared-quick', 'cloudflare-named', 'custom-https', 'wireguard-peer'].includes(body.tunnelProvider)) {
+      if (body.tunnelProvider !== undefined) {
+        if (!['none', 'cloudflared-quick', 'custom-https'].includes(body.tunnelProvider)) {
+          return sendError(
+            res,
+            400,
+            'INVALID_REQUEST',
+            'Unsupported tunnel provider. Choose "none", "cloudflared-quick", or "custom-https".',
+            requestId
+          );
+        }
         networkState.tunnelProvider = body.tunnelProvider;
       }
       if (body.customTunnelUrl !== undefined) {
@@ -3528,22 +3797,52 @@ const server = http.createServer(async (req, res) => {
     try {
       const parsed = await readJsonBody(req);
       const body = parsed.value || {};
-      const provider = ['cloudflared-quick', 'custom-https', 'cloudflare-named'].includes(body.provider)
+      const requestedProvider = body.provider !== undefined
         ? body.provider
         : networkState.tunnelProvider !== 'none'
           ? networkState.tunnelProvider
           : 'cloudflared-quick';
 
-      if (provider === 'custom-https' || provider === 'cloudflare-named') {
+      if (!['cloudflared-quick', 'custom-https'].includes(requestedProvider)) {
+        return sendError(
+          res,
+          400,
+          'INVALID_REQUEST',
+          `Tunnel provider "${String(requestedProvider)}" is not implemented. Use "cloudflared-quick" or "custom-https".`,
+          requestId
+        );
+      }
+
+      if (requestedProvider === 'custom-https') {
         const candidateUrl = body.customTunnelUrl || networkState.customTunnelUrl;
         const validated = validateHttpsTunnelUrl(String(candidateUrl || ''));
         if (!validated.ok) {
           return sendError(res, 400, 'INVALID_REQUEST', validated.error, requestId);
         }
-        await stopTunnelInternal('reconfiguring');
-        networkState.tunnelProvider = provider;
+        await stopTunnelInternal('reconfiguring', 'stopping');
+        networkState.tunnelProvider = 'custom-https';
         networkState.customTunnelUrl = validated.url;
         networkState.tunnelEndpoint = validated.url;
+        networkState.tunnelStatus = 'starting';
+        networkState.tunnelLastError = null;
+        emitEvent('tunnel.updated', buildNetworkStatusPayload());
+
+        const probe = await probeCustomHttpsTunnel(validated.url);
+        networkState.tunnelLastCheckedAt = new Date().toISOString();
+        if (!probe.ok) {
+          networkState.tunnelEnabled = false;
+          networkState.tunnelStatus = 'failed';
+          networkState.tunnelLastError = probe.error;
+          networkState.tunnelStartedAt = null;
+          policy.remoteTunnelEnabled = false;
+          persistAgentConfig();
+          const failedPayload = buildNetworkStatusPayload();
+          appendAudit('warning', 'operator', 'tunnel.failed', `custom-https -> ${validated.url} (${probe.error})`, 'blocked', requestId);
+          emitEvent('tunnel.updated', failedPayload);
+          emitEvent('network.changed', failedPayload);
+          return sendError(res, 502, 'TUNNEL_UNREACHABLE', probe.error, requestId, true, failedPayload);
+        }
+
         networkState.tunnelEnabled = true;
         networkState.tunnelStatus = 'connected';
         networkState.tunnelLastError = null;
@@ -3552,7 +3851,7 @@ const server = http.createServer(async (req, res) => {
         policy.remoteTunnelEnabled = true;
         persistAgentConfig();
         const payload = buildNetworkStatusPayload();
-        appendAudit('warning', 'operator', 'tunnel.started', `${provider} -> ${validated.url}`, 'allowed', requestId);
+        appendAudit('warning', 'operator', 'tunnel.started', `custom-https -> ${validated.url} (HTTP ${probe.statusCode})`, 'allowed', requestId);
         emitEvent('tunnel.updated', payload);
         emitEvent('network.changed', payload);
         return sendOk(res, payload, requestId);
@@ -3568,14 +3867,18 @@ const server = http.createServer(async (req, res) => {
       emitEvent('network.changed', startedPayload);
       return sendOk(res, startedPayload, requestId);
     } catch (err) {
-      networkState.tunnelStatus = 'error';
+      networkState.tunnelEnabled = false;
+      networkState.tunnelStatus = 'failed';
       networkState.tunnelLastError = err.message;
+      networkState.tunnelLastCheckedAt = new Date().toISOString();
+      policy.remoteTunnelEnabled = false;
+      emitEvent('tunnel.updated', buildNetworkStatusPayload());
       return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
     }
   }
 
   if (req.method === 'POST' && pathname === '/api/v1/network/tunnel/stop') {
-    await stopTunnelInternal('operator-stopped');
+    await stopTunnelInternal('operator-stopped', 'stopped');
     persistAgentConfig();
     const payload = buildNetworkStatusPayload();
     appendAudit('info', 'operator', 'tunnel.stopped', 'Loopback-only restored', 'allowed', requestId);
@@ -3684,6 +3987,52 @@ function validateHttpsTunnelUrl(raw) {
   return { ok: true, url: parsed.origin };
 }
 
+function probeCustomHttpsTunnel(originUrl, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    let parsed;
+    try {
+      parsed = new URL('/mcp', originUrl);
+    } catch {
+      finish({ ok: false, error: 'Invalid HTTPS tunnel URL.' });
+      return;
+    }
+    const req = https.request(
+      {
+        protocol: 'https:',
+        hostname: parsed.hostname,
+        port: parsed.port || 443,
+        path: parsed.pathname,
+        method: 'GET',
+        timeout: timeoutMs,
+        headers: { 'User-Agent': `Hostline-Agent/${AGENT_VERSION}` },
+      },
+      (res) => {
+        const statusCode = res.statusCode || 0;
+        res.resume();
+        if (statusCode >= 200 && statusCode < 500) {
+          finish({ ok: true, statusCode });
+        } else {
+          finish({ ok: false, error: `HTTPS tunnel endpoint responded with HTTP ${statusCode}.` });
+        }
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      finish({ ok: false, error: `HTTPS tunnel health check timed out after ${Math.round(timeoutMs / 1000)}s.` });
+    });
+    req.on('error', (err) => {
+      finish({ ok: false, error: `Could not reach HTTPS tunnel endpoint (${err.code || err.message}).` });
+    });
+    req.end();
+  });
+}
+
 function buildNetworkStatusPayload() {
   const cfPath = resolveCloudflaredPath();
   const traffic = getTrafficTotalsLastMin();
@@ -3704,6 +4053,7 @@ function buildNetworkStatusPayload() {
     tunnelBinaryPath: cfPath,
     tunnelLastError: networkState.tunnelLastError,
     tunnelStartedAt: networkState.tunnelStartedAt,
+    tunnelLastCheckedAt: networkState.tunnelLastCheckedAt,
     customTunnelUrl: networkState.customTunnelUrl,
     webAiOrigins: networkState.webAiOrigins,
     lastHealthCheckMs: 1,
@@ -3712,17 +4062,20 @@ function buildNetworkStatusPayload() {
   };
 }
 
-async function stopTunnelInternal(reason = 'stopped') {
+async function stopTunnelInternal(reason = 'stopped', finalStatus = 'disabled') {
+  networkState.tunnelStatus = 'stopping';
+  emitEvent('tunnel.updated', buildNetworkStatusPayload());
   const child = networkState.childProcess;
   networkState.childProcess = null;
   if (child) {
     try { killProcessTree(child); } catch { /* ignore */ }
   }
   networkState.tunnelEnabled = false;
-  networkState.tunnelStatus = 'disabled';
+  networkState.tunnelStatus = finalStatus === 'stopped' ? 'stopped' : 'disabled';
   networkState.tunnelEndpoint = null;
   networkState.tunnelStartedAt = null;
   networkState.tunnelLastError = null;
+  networkState.tunnelLastCheckedAt = new Date().toISOString();
   policy.remoteTunnelEnabled = false;
   recordLog('INFO', 'tunnel', `HTTPS tunnel stopped (${reason}).`);
 }
@@ -3736,11 +4089,12 @@ function startCloudflaredQuickTunnel() {
     return Promise.reject(err);
   }
   return new Promise(async (resolve, reject) => {
-    await stopTunnelInternal('restart');
+    await stopTunnelInternal('restart', 'disabled');
     networkState.tunnelProvider = 'cloudflared-quick';
     networkState.tunnelStatus = 'starting';
     networkState.tunnelLastError = null;
     networkState.tunnelEndpoint = null;
+    networkState.tunnelLastCheckedAt = new Date().toISOString();
 
     const child = spawn(
       cfPath,
@@ -3753,10 +4107,22 @@ function startCloudflaredQuickTunnel() {
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      networkState.tunnelEnabled = true;
-      networkState.tunnelStartedAt = new Date().toISOString();
-      resolve(buildNetworkStatusPayload());
-    }, 9000);
+      // Never fake connected when cloudflared did not publish an HTTPS URL in time
+      try { killProcessTree(child); } catch { /* ignore */ }
+      if (networkState.childProcess === child) networkState.childProcess = null;
+      networkState.tunnelEnabled = false;
+      networkState.tunnelStatus = 'failed';
+      networkState.tunnelEndpoint = null;
+      networkState.tunnelStartedAt = null;
+      networkState.tunnelLastError = 'Timed out waiting for cloudflared to assign a public HTTPS URL.';
+      networkState.tunnelLastCheckedAt = new Date().toISOString();
+      policy.remoteTunnelEnabled = false;
+      emitEvent('tunnel.updated', buildNetworkStatusPayload());
+      const err = new Error(networkState.tunnelLastError);
+      err.code = 'TUNNEL_TIMEOUT';
+      err.status = 504;
+      reject(err);
+    }, 15000);
     timer.unref?.();
 
     const inspectChunk = (chunk) => {
@@ -3767,6 +4133,7 @@ function startCloudflaredQuickTunnel() {
         networkState.tunnelEnabled = true;
         networkState.tunnelStatus = 'connected';
         networkState.tunnelStartedAt = new Date().toISOString();
+        networkState.tunnelLastCheckedAt = new Date().toISOString();
         emitEvent('tunnel.updated', buildNetworkStatusPayload());
         if (!settled) {
           settled = true;
@@ -3781,9 +4148,11 @@ function startCloudflaredQuickTunnel() {
     child.on('error', (err) => {
       networkState.childProcess = null;
       networkState.tunnelEnabled = false;
-      networkState.tunnelStatus = 'error';
+      networkState.tunnelStatus = 'failed';
       networkState.tunnelLastError = err.message;
+      networkState.tunnelLastCheckedAt = new Date().toISOString();
       policy.remoteTunnelEnabled = false;
+      emitEvent('tunnel.updated', buildNetworkStatusPayload());
       if (!settled) {
         settled = true;
         clearTimeout(timer);
@@ -3794,8 +4163,9 @@ function startCloudflaredQuickTunnel() {
       if (networkState.childProcess === child) {
         networkState.childProcess = null;
         networkState.tunnelEnabled = false;
-        networkState.tunnelStatus = code && code !== 0 ? 'error' : 'disabled';
+        networkState.tunnelStatus = code && code !== 0 ? 'failed' : 'stopped';
         networkState.tunnelEndpoint = null;
+        networkState.tunnelLastCheckedAt = new Date().toISOString();
         policy.remoteTunnelEnabled = false;
         emitEvent('tunnel.updated', buildNetworkStatusPayload());
       }

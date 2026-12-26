@@ -42,6 +42,7 @@ interface LiveAgentContextValue {
   lastError: string | null;
   hasCredentials: boolean;
   connect: (opts: { baseUrl: string; operatorToken: string; csrfToken: string }) => Promise<boolean>;
+  pairWithCode: (opts: { baseUrl: string; code: string }) => Promise<boolean>;
   disconnect: () => void;
   refreshAll: () => Promise<void>;
   identity: McpServerIdentity | null;
@@ -357,6 +358,40 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
     [applyEvent, pushNotice, refreshAllWithClient, stopSse]
   );
 
+  const pairWithCode = useCallback(
+    async (opts: { baseUrl: string; code: string }) => {
+      const targetUrl = opts.baseUrl.trim();
+      setConnectionState('reconnecting');
+      setLastError(null);
+      let tempClient: HostlineAgentClient;
+      try {
+        tempClient = new HostlineAgentClient({
+          baseUrl: targetUrl,
+          getAccessToken: () => null,
+          getCsrfToken: () => null,
+          timeoutMs: 8000,
+        });
+      } catch (err) {
+        setConnectionState('error');
+        setLastError(err instanceof Error ? err.message : 'Invalid loopback agent URL.');
+        return false;
+      }
+      const res = await tempClient.pairWithCode(opts.code.trim());
+      if (!res.ok) {
+        setConnectionState(res.error.code === 'AGENT_OFFLINE' ? 'offline' : 'error');
+        setLastError(res.error.message);
+        pushNotice('err', res.error.message);
+        return false;
+      }
+      return connect({
+        baseUrl: res.data.baseUrl || targetUrl,
+        operatorToken: res.data.operatorToken,
+        csrfToken: res.data.csrfToken,
+      });
+    },
+    [connect, pushNotice]
+  );
+
   const disconnect = useCallback(() => {
     stopSse();
     operatorTokenRef.current = null;
@@ -386,6 +421,22 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
   }, [pushNotice, stopSse]);
 
   useEffect(() => () => stopSse(), [stopSse]);
+
+  // Fallback poll while a scan is actively running so progress survives transient SSE drops
+  useEffect(() => {
+    if (connectionState !== 'online' || !client || inventory?.status !== 'scanning') return;
+    const timer = window.setInterval(async () => {
+      const res = await client.getInventory();
+      if (res.ok) {
+        setInventory(res.data);
+        if (res.data.status !== 'scanning') {
+          const volRes = await client.getVolumes();
+          if (volRes.ok) setVolumes(volRes.data);
+        }
+      }
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [client, connectionState, inventory?.status]);
 
   const decideApproval = useCallback(
     async (approvalId: string, decision: 'approve' | 'deny', note?: string) => {
@@ -530,9 +581,7 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     setInventory(res.data);
-    const volRes = await client.getVolumes();
-    if (volRes.ok) setVolumes(volRes.data);
-    pushNotice('ok', 'Scanned system tools and synced dashboard inventory.');
+    pushNotice('info', 'Started system tool scan & sync. Live progress updates automatically.');
   }, [client, pushNotice]);
 
   const createClient = useCallback(
@@ -741,6 +790,7 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
         lastError,
         hasCredentials,
         connect,
+        pairWithCode,
         disconnect,
         refreshAll,
         identity,

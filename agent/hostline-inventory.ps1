@@ -11,6 +11,7 @@
 param(
   [string]$OutFile = '',
   [string[]]$ExtraRoots = @(),
+  [string[]]$TargetExecutables = @(),
   [int]$MaxDepth = 3
 )
 
@@ -126,6 +127,18 @@ $targetExeLower = @(
   'docker.exe', 'ffmpeg.exe',
   'msedge.exe', 'chrome.exe', 'code.exe'
 )
+if ($TargetExecutables -and $TargetExecutables.Count -gt 0) {
+  $extraExeSet = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
+  foreach ($baseExe in $targetExeLower) { [void]$extraExeSet.Add($baseExe) }
+  foreach ($customExe in $TargetExecutables) {
+    if ([string]::IsNullOrWhiteSpace($customExe)) { continue }
+    $leaf = [System.IO.Path]::GetFileName($customExe.Trim()).ToLowerInvariant()
+    if ($leaf -match '^[a-z0-9._-]{1,80}$') {
+      [void]$extraExeSet.Add($leaf)
+    }
+  }
+  $targetExeLower = @($extraExeSet)
+}
 
 # 1. Enumerate local drives
 foreach ($d in [System.IO.DriveInfo]::GetDrives()) {

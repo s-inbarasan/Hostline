@@ -67,15 +67,15 @@ export function DashboardLayout({
 
   const statusLabel =
     connectionState === 'online'
-      ? 'Connected'
+      ? 'Simulation: Online'
       : connectionState === 'reconnecting'
-        ? 'Reconnecting'
+        ? 'Simulation: Reconnecting'
         : connectionState === 'error'
-          ? 'Connection error'
-          : 'Offline';
+          ? 'Simulation: Error'
+          : 'Simulation: Offline';
 
   return (
-    <div className="flex min-h-screen bg-surface text-ink">
+    <div className="flex min-h-screen w-full overflow-x-clip bg-surface text-ink">
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-40 bg-black/40 lg:hidden"
@@ -86,6 +86,7 @@ export function DashboardLayout({
 
       {/* Clean 7-Section Sidebar */}
       <aside
+        id="preview-dashboard-sidebar"
         className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-line bg-canvas transition-transform duration-200 lg:static lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
@@ -176,8 +177,10 @@ export function DashboardLayout({
           <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
             <button
               type="button"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Open navigation menu"
+              onClick={() => setSidebarOpen((open) => !open)}
+              aria-expanded={sidebarOpen}
+              aria-controls="preview-dashboard-sidebar"
+              aria-label="Toggle navigation menu"
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-line text-ink-muted hover:text-ink lg:hidden"
             >
               <Menu className="h-4 w-4" />

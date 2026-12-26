@@ -242,9 +242,15 @@ export interface AuditEntry {
 export type TunnelProvider =
   | 'none'
   | 'cloudflared-quick'
-  | 'cloudflare-named'
-  | 'custom-https'
-  | 'wireguard-peer';
+  | 'custom-https';
+
+export type TunnelStatus =
+  | 'disabled'
+  | 'starting'
+  | 'connected'
+  | 'failed'
+  | 'stopping'
+  | 'stopped';
 
 export interface NetworkStatus {
   loopbackHost: string;
@@ -256,11 +262,12 @@ export interface NetworkStatus {
   tunnelEnabled: boolean;
   tunnelProvider: TunnelProvider;
   tunnelEndpoint: string | null;
-  tunnelStatus?: 'disabled' | 'starting' | 'connected' | 'error';
+  tunnelStatus?: TunnelStatus;
   tunnelBinaryAvailable?: boolean;
   tunnelBinaryPath?: string | null;
   tunnelLastError?: string | null;
   tunnelStartedAt?: string | null;
+  tunnelLastCheckedAt?: string | null;
   customTunnelUrl?: string | null;
   webAiOrigins?: string[];
   lastHealthCheckMs: number;

@@ -261,7 +261,7 @@ export function PreviewProvider({ children }: { children: React.ReactNode }) {
     const id = window.setInterval(() => {
       setSystem((prev) => {
         const delta = (Math.random() - 0.48) * 3.2;
-        const nextCpu = Math.max(8, Math.min(72, Number((prev.cpuUsagePercent + delta).toFixed(1))));
+        const nextCpu = Math.max(8, Math.min(72, Number(((prev.cpuUsagePercent ?? 24) + delta).toFixed(1))));
         return {
           ...prev,
           cpuUsagePercent: nextCpu,

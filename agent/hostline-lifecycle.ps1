@@ -218,14 +218,31 @@ function Build-AgentArgumentString {
   return ($parts -join ' ')
 }
 
+function Get-NormalizedDataDirArg {
+  param([string]$CmdLine)
+  if ([string]::IsNullOrWhiteSpace($CmdLine)) { return $null }
+  $pattern = '(?:^|\s)--data-dir(?:\s+|=)(?:"((?:\\.|[^"\\])*)"|''([^'']*)''|([^\s"]+))'
+  $m = [regex]::Match($CmdLine, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+  if (-not $m.Success) { return $null }
+  $raw = if ($m.Groups[1].Success) {
+    $m.Groups[1].Value -replace '\\"', '"' -replace '\\\\', '\'
+  } elseif ($m.Groups[2].Success) {
+    $m.Groups[2].Value
+  } else {
+    $m.Groups[3].Value
+  }
+  return (Normalize-PathSafe $raw)
+}
+
 function Test-CommandLineBelongsToHostline {
   param([string]$CmdLine, [string]$ExpectedDataDir)
   if ([string]::IsNullOrWhiteSpace($CmdLine)) { return $false }
-  if ($CmdLine -notmatch 'hostline-agent\.mjs') { return $false }
-  if ($CmdLine -match '--data-dir') {
-    return ($CmdLine.IndexOf($ExpectedDataDir, [StringComparison]::OrdinalIgnoreCase) -ge 0)
-  }
-  return $true
+  if ($CmdLine -notmatch '(^|[\s"\\/])hostline-agent\.mjs([\s"]|$)') { return $false }
+  $expectedNorm = Normalize-PathSafe $ExpectedDataDir
+  if (-not $expectedNorm) { return $false }
+  $actualNorm = Get-NormalizedDataDirArg $CmdLine
+  if (-not $actualNorm) { return $false }
+  return [string]::Equals($actualNorm, $expectedNorm, [StringComparison]::OrdinalIgnoreCase)
 }
 
 function Get-VerifiedHostlineProcess {

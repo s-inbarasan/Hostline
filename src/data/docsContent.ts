@@ -145,7 +145,7 @@ export const DOC_PAGES: DocPageData[] = [
       {
         heading: 'One-click config generator in the dashboard',
         paragraphs: [
-          `Inside the HTML console (/html-dev or /live), open AI Clients to copy or download a ready-made config file for ChatGPT, Claude Desktop, Codex CLI, or Antigravity CLI using protocol revision ${BRAND.protocolVersion}.`,
+          `Inside the HTML console (/html-dev or /live), open Connections to copy or download a ready-made config snippet for ChatGPT, Claude Desktop, Codex CLI, Gemini CLI, or Antigravity CLI using protocol revision ${BRAND.protocolVersion}.`,
         ],
         code: {
           label: 'Example config for Claude Desktop',
@@ -171,9 +171,9 @@ export const DOC_PAGES: DocPageData[] = [
         table: {
           headers: ['Assistant', 'Connection', 'Recommended access'],
           rows: [
-            ['Claude Desktop', 'stdio bridge', 'Project folders (read & edit) + ask before commands'],
-            ['ChatGPT', 'Streamable HTTP', 'Read-only project folders + tool discovery'],
-            ['Codex CLI', 'stdio bridge', 'Project folders + test/build commands'],
+            ['Claude Desktop', 'Streamable HTTP', 'Project folders (read & edit) + ask before commands'],
+            ['ChatGPT', 'Streamable HTTP (HTTPS tunnel)', 'Read-only project folders + tool discovery'],
+            ['Codex CLI', 'Streamable HTTP', 'Project folders + test/build commands'],
             ['Antigravity CLI', 'Streamable HTTP', 'Project folders + search + tool discovery'],
           ],
         },

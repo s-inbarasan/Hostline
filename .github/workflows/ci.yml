@@ -87,15 +87,27 @@ jobs:
           New-Item -ItemType Directory -Path (Join-Path $tmp 'agent') -Force | Out-Null
           try {
             Copy-Item 'agent/hostline-agent.mjs' (Join-Path $tmp 'agent/hostline-agent.mjs') -Force
+            Copy-Item 'agent/inventory-engine.mjs' (Join-Path $tmp 'agent/inventory-engine.mjs') -Force
+            Copy-Item 'agent/hostline-inventory.ps1' (Join-Path $tmp 'agent/hostline-inventory.ps1') -Force
+            Copy-Item 'agent/hostline-elevated-scan.ps1' (Join-Path $tmp 'agent/hostline-elevated-scan.ps1') -Force
             Copy-Item 'agent/hostline-lifecycle.ps1' (Join-Path $tmp 'agent/hostline-lifecycle.ps1') -Force
             $env:LOCALAPPDATA = Join-Path $tmp 'Local App Data'
+            $stderrPath = Join-Path $env:LOCALAPPDATA 'Hostline/logs/lifecycle-stderr.log'
             & (Join-Path $tmp 'agent/hostline-lifecycle.ps1') -Action start -Port 48799
             Start-Sleep -Milliseconds 600
-            $h = Invoke-RestMethod -Uri 'http://127.0.0.1:48799/api/v1/health' -TimeoutSec 5
-            if (-not $h.ok) { throw 'Health check failed for path with spaces.' }
-            $p = & (Join-Path $tmp 'agent/hostline-lifecycle.ps1') -Action status
+            try {
+              $h = Invoke-RestMethod -Uri 'http://127.0.0.1:48799/api/v1/health' -TimeoutSec 5
+              if (-not $h.ok) { throw 'Health check failed for path with spaces.' }
+            } catch {
+              if (Test-Path -LiteralPath $stderrPath) {
+                Write-Output '--- lifecycle-stderr.log ---'
+                Get-Content -LiteralPath $stderrPath -Tail 80 | Write-Output
+              }
+              throw
+            }
+            $p = & (Join-Path $tmp 'agent/hostline-lifecycle.ps1') -Action status -Port 48799
             Write-Output "Status with spaces: $p"
-            & (Join-Path $tmp 'agent/hostline-lifecycle.ps1') -Action stop
+            & (Join-Path $tmp 'agent/hostline-lifecycle.ps1') -Action stop -Port 48799
           } finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
           }

@@ -20,8 +20,10 @@ import {
 function LiveAgentConsoleInner() {
   const live = useLiveAgent();
   const [urlInput, setUrlInput] = useState(live.baseUrl);
+  const [pairingCodeInput, setPairingCodeInput] = useState('');
   const [tokenInput, setTokenInput] = useState('');
   const [csrfInput, setCsrfInput] = useState('');
+  const [showAdvancedAuth, setShowAdvancedAuth] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [activeSection, setActiveSection] = useState<UnifiedSectionId>('home');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -44,6 +46,16 @@ function LiveAgentConsoleInner() {
       window.removeEventListener('keydown', onKey);
     };
   }, [sidebarOpen]);
+
+  const handlePair = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setConnecting(true);
+    try {
+      await live.pairWithCode({ baseUrl: urlInput, code: pairingCodeInput });
+    } finally {
+      setConnecting(false);
+    }
+  };
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,6 +82,7 @@ function LiveAgentConsoleInner() {
 
       {isOnline && (
         <aside
+          id="live-dashboard-sidebar"
           className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-line bg-canvas transition-transform duration-200 lg:static lg:translate-x-0 ${
             sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
@@ -161,8 +174,10 @@ function LiveAgentConsoleInner() {
             {isOnline ? (
               <button
                 type="button"
-                onClick={() => setSidebarOpen(true)}
-                aria-label="Open navigation menu"
+                onClick={() => setSidebarOpen((open) => !open)}
+                aria-expanded={sidebarOpen}
+                aria-controls="live-dashboard-sidebar"
+                aria-label="Toggle navigation menu"
                 className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-line text-ink-muted hover:text-ink lg:hidden"
               >
                 <Menu className="h-4 w-4" />
@@ -283,15 +298,21 @@ function LiveAgentConsoleInner() {
                 </p>
 
                 {live.lastError && (
-                  <div className="mt-4 rounded-md border border-line-strong bg-surface p-3 text-xs text-status-err">
-                    {live.lastError}
+                  <div className="mt-4 rounded-md border border-line-strong bg-surface p-3 text-xs leading-relaxed text-status-err">
+                    <p>{live.lastError}</p>
+                    <p className="mt-1.5 text-ink-muted">
+                      Tip: If your browser blocked a Local Network Access prompt from the public website, open{' '}
+                      <code className="font-mono text-ink">http://{BRAND.loopbackHost}:{BRAND.defaultPort}/live</code>{' '}
+                      directly from the Desktop Controller (option 2).
+                    </p>
                   </div>
                 )}
 
-                <form onSubmit={handleConnect} className="mt-5 space-y-4">
+                {/* Primary beginner-friendly one-time pairing flow */}
+                <form onSubmit={handlePair} className="mt-5 space-y-4">
                   <div>
                     <label className="block text-xs font-medium text-ink" htmlFor="hl-agent-url">
-                      Loopback agent URL
+                      Local agent address
                     </label>
                     <input
                       id="hl-agent-url"
@@ -305,35 +326,22 @@ function LiveAgentConsoleInner() {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-ink" htmlFor="hl-op-token">
-                      Operator Bearer token
+                    <label className="block text-xs font-medium text-ink" htmlFor="hl-pairing-code">
+                      One-time pairing code
                     </label>
                     <input
-                      id="hl-op-token"
-                      type="password"
+                      id="hl-pairing-code"
+                      type="text"
                       required
                       autoComplete="off"
-                      value={tokenInput}
-                      onChange={(e) => setTokenInput(e.target.value)}
-                      placeholder="Reveal from Desktop Controller option 8 (--reveal-vault)"
-                      className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none"
+                      value={pairingCodeInput}
+                      onChange={(e) => setPairingCodeInput(e.target.value.toUpperCase())}
+                      placeholder="XXXX-XXXX (from Controller option 4: AI Connections)"
+                      className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-sm tracking-widest text-ink focus:border-accent focus:outline-none"
                     />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-ink" htmlFor="hl-csrf-token">
-                      CSRF token
-                    </label>
-                    <input
-                      id="hl-csrf-token"
-                      type="password"
-                      required
-                      autoComplete="off"
-                      value={csrfInput}
-                      onChange={(e) => setCsrfInput(e.target.value)}
-                      placeholder="Reveal from Desktop Controller option 8 (--reveal-vault)"
-                      className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none"
-                    />
+                    <p className="mt-1 text-[11px] text-ink-muted">
+                      Pairing codes work once and expire after 5 minutes. Your DPAPI vault stays sealed.
+                    </p>
                   </div>
 
                   <div
@@ -350,7 +358,7 @@ function LiveAgentConsoleInner() {
                         viewport.buttonLayout === 'stack' ? 'w-full' : 'w-auto'
                       }`}
                     >
-                      {connecting ? 'Connecting...' : 'Connect over loopback'}
+                      {connecting ? 'Pairing...' : 'Pair and open dashboard'}
                     </button>
                     <Link
                       to="/html-dev"
@@ -362,19 +370,74 @@ function LiveAgentConsoleInner() {
                     </Link>
                   </div>
                 </form>
+
+                {/* Expandable advanced token sign-in */}
+                <div className="mt-5 border-t border-line pt-4">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedAuth((v) => !v)}
+                    aria-expanded={showAdvancedAuth}
+                    className="text-xs font-medium text-ink-muted hover:text-ink"
+                  >
+                    {showAdvancedAuth ? 'Hide advanced token sign-in' : 'Advanced: sign in with Operator & CSRF tokens'}
+                  </button>
+
+                  {showAdvancedAuth && (
+                    <form onSubmit={handleConnect} className="mt-4 space-y-3">
+                      <div>
+                        <label className="block text-xs font-medium text-ink" htmlFor="hl-op-token">
+                          Operator Bearer token
+                        </label>
+                        <input
+                          id="hl-op-token"
+                          type="password"
+                          required
+                          autoComplete="off"
+                          value={tokenInput}
+                          onChange={(e) => setTokenInput(e.target.value)}
+                          placeholder="From --reveal-vault in Hostline Controller Maintenance"
+                          className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-ink" htmlFor="hl-csrf-token">
+                          CSRF token
+                        </label>
+                        <input
+                          id="hl-csrf-token"
+                          type="password"
+                          required
+                          autoComplete="off"
+                          value={csrfInput}
+                          onChange={(e) => setCsrfInput(e.target.value)}
+                          placeholder="From --reveal-vault in Hostline Controller Maintenance"
+                          className="mt-1.5 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink focus:border-accent focus:outline-none"
+                        />
+                      </div>
+
+                      <button type="submit" disabled={connecting} className="hl-btn-secondary hl-btn-sm">
+                        {connecting ? 'Connecting...' : 'Connect with tokens'}
+                      </button>
+                    </form>
+                  )}
+                </div>
               </section>
 
               <section data-gsap="reveal" className="hl-card space-y-3 rounded-lg border border-line bg-canvas p-5">
                 <h2 className="font-display text-sm font-semibold text-ink">
-                  Start Hostline via Desktop Controller
+                  Start Hostline on Windows
                 </h2>
-                <p className="text-xs text-ink-muted">
-                  Double-click the <strong className="text-ink">Hostline</strong> icon on your Desktop, start Hostline (option 1), and choose option 8 to reveal your DPAPI-sealed operator and CSRF tokens when connecting.
-                </p>
+                <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-ink-muted">
+                  <li>Double-click the <strong className="text-ink">Hostline</strong> shortcut on your Desktop.</li>
+                  <li>Choose <strong className="text-ink">1. Start Hostline</strong> to launch the background agent on your PC.</li>
+                  <li>Choose <strong className="text-ink">2. Open Dashboard</strong> to open the local dashboard directly (no internet required).</li>
+                  <li>Choose <strong className="text-ink">4. AI Connections</strong> to generate a one-time pairing code and enter it above.</li>
+                </ol>
                 <CodeBlock
-                  label="cmd.exe"
+                  label="cmd.exe (optional)"
                   language="bash"
-                  code={`# Start local agent and inspect sealed DPAPI tokens:\nnode "%LOCALAPPDATA%\\Hostline\\source\\agent\\hostline-agent.mjs" --data-dir "%LOCALAPPDATA%\\Hostline" --reveal-vault`}
+                  code={`node "%LOCALAPPDATA%\\Hostline\\source\\agent\\hostline-agent.mjs" --data-dir "%LOCALAPPDATA%\\Hostline" --create-pairing-code`}
                 />
               </section>
             </div>

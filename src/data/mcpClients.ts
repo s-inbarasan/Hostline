@@ -25,7 +25,7 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
     id: 'claude',
     label: 'Claude Desktop',
     iconSlug: 'claude',
-    transportLabel: 'Streamable HTTP / stdio bridge',
+    transportLabel: 'Streamable HTTP',
     configLocationWindows: '%APPDATA%\\Claude\\claude_desktop_config.json',
     configLocationMacLinux: '~/Library/Application Support/Claude/claude_desktop_config.json',
     openTargetId: 'claude-desktop-config',
@@ -35,8 +35,8 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
     platformLimitation:
       'Claude Desktop controls its own sidebar icons and chrome. It reads Hostline MCP resources and prompts, including hostline://apps/setup-card when MCP Apps rendering is enabled.',
     steps: [
-      'Start the local Hostline agent (`npm run agent`) and confirm it listens on loopback.',
-      'Open `runtime-credentials.json` inside %LOCALAPPDATA%\\Hostline and copy the `claude-desktop` token.',
+      'Start the local Hostline agent (Desktop Controller option 1: Start Hostline) and confirm it listens on loopback.',
+      'Retrieve your scoped `claude-desktop` Bearer token from Hostline Controller (Maintenance → Logs → Reveal DPAPI Vault).',
       'Add the Hostline entry below to `claude_desktop_config.json` and substitute your scoped token.',
       'Restart Claude Desktop and call `sys.snapshot` or read `hostline://setup/walkthrough` to verify.',
     ],
@@ -55,7 +55,7 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
               type: 'http',
               url: endpoint,
               headers: {
-                Authorization: 'Bearer <CLAUDE_DESKTOP_TOKEN_FROM_RUNTIME_CREDENTIALS>',
+                Authorization: 'Bearer <CLAUDE_DESKTOP_TOKEN_FROM_VAULT>',
               },
             },
           },
@@ -96,7 +96,7 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
           transport: 'streamable-http',
           endpoint,
           headers: {
-            Authorization: 'Bearer <CHATGPT_TOKEN_FROM_RUNTIME_CREDENTIALS>',
+            Authorization: 'Bearer <CHATGPT_TOKEN_FROM_VAULT>',
           },
           recommendedScopes: ['system', 'filesystem'],
         },
@@ -119,7 +119,7 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
       'Antigravity CLI runs in a terminal and displays Hostline metadata, tool annotations, and `hostline://setup/walkthrough` as text. It does not render HTML MCP App cards.',
     steps: [
       'Start the local Hostline agent (`npm run agent`) and confirm `/api/v1/health` returns `healthy`.',
-      'Copy the `antigravity-cli` token from `%LOCALAPPDATA%\\Hostline\\runtime-credentials.json`.',
+      'Copy the `antigravity-cli` token from Hostline Controller (Maintenance → Logs → Reveal DPAPI Vault).',
       'Save the configuration snippet below to `~/.antigravity/mcp.json`.',
       'Ask Antigravity CLI to list Hostline tools and invoke `sys.snapshot` as a read-only check.',
     ],
@@ -138,7 +138,7 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
               url: endpoint,
               transport: 'http',
               headers: {
-                Authorization: 'Bearer <ANTIGRAVITY_CLI_TOKEN_FROM_RUNTIME_CREDENTIALS>',
+                Authorization: 'Bearer <ANTIGRAVITY_CLI_TOKEN_FROM_VAULT>',
               },
             },
           },
@@ -161,7 +161,7 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
     platformLimitation:
       'Codex CLI consumes MCP tools and structured JSON results in terminal sessions. Custom icons and HTML MCP App cards are not rendered by Codex CLI.',
     steps: [
-      'Start the Hostline agent and copy the `codex-cli` Bearer token from `runtime-credentials.json`.',
+      'Start the Hostline agent and retrieve the `codex-cli` Bearer token from Hostline Controller (Maintenance → Logs → Reveal DPAPI Vault).',
       'Add the `[mcp_servers.hostline]` section below to `~/.codex/config.toml`.',
       'By default, `codex-cli` is scoped to `system` and `filesystem` only (`terminal` excluded).',
       'Verify tool discovery from the Hostline dashboard using Test connection.',
@@ -176,13 +176,13 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
     buildSnippet: (endpoint) => `[mcp_servers.hostline]
 url = "${endpoint}"
 bearer_token_env_var = "HOSTLINE_CODEX_TOKEN"
-# Store the codex-cli token from runtime-credentials.json in HOSTLINE_CODEX_TOKEN.`,
+# Store the codex-cli token from your DPAPI vault in HOSTLINE_CODEX_TOKEN.`,
   },
   {
     id: 'gemini',
-    label: 'Gemini CLI & Web',
+    label: 'Gemini CLI',
     iconSlug: 'gemini',
-    transportLabel: 'Streamable HTTP (Gemini CLI / Antigravity)',
+    transportLabel: 'Streamable HTTP (Supported — Local Loopback)',
     configLocationWindows: '%USERPROFILE%\\.gemini\\settings.json',
     configLocationMacLinux: '~/.gemini/settings.json',
     openTargetId: 'hostline-data',
@@ -190,16 +190,16 @@ bearer_token_env_var = "HOSTLINE_CODEX_TOKEN"
     supportsMcpResources: true,
     supportsInteractiveApps: false,
     platformLimitation:
-      'Consumer gemini.google.com does not expose an external custom HTTP MCP URL form yet. Connect directly from Gemini CLI (~/.gemini/settings.json) or Antigravity CLI over loopback with zero cloud tunnel required.',
+      'Supported in Gemini CLI (~/.gemini/settings.json) over local loopback with zero cloud tunnel required. Note: consumer Gemini Web (gemini.google.com) does NOT currently support custom HTTP MCP server URLs.',
     steps: [
-      'Start Hostline locally (`npm run agent` or Desktop Controller option 1).',
-      'Copy a client Bearer token from Desktop Controller option 8 (`--reveal-vault`).',
+      'Start Hostline locally (Desktop Controller option 1: Start Hostline).',
+      'Copy a client Bearer token from Desktop Controller (Maintenance → Logs → Reveal DPAPI Vault).',
       'Add the `hostline` entry below to `%USERPROFILE%\\.gemini\\settings.json`.',
       'Run `/mcp` inside Gemini CLI and test `sys.snapshot` or `fs.list_directory`.',
     ],
     troubleshooting: [
       'Verify `httpUrl` points to `http://127.0.0.1:48721/mcp` for local Gemini CLI sessions.',
-      'If using a remote bridge, use the dedicated `/web-ai` wizard to configure an HTTPS tunnel URL.',
+      'Gemini Web (gemini.google.com) cannot currently connect to custom MCP HTTP servers — use Gemini CLI or Antigravity CLI instead.',
     ],
     snippetLabel: '~/.gemini/settings.json',
     snippetLanguage: 'json',
@@ -225,7 +225,7 @@ bearer_token_env_var = "HOSTLINE_CODEX_TOKEN"
     iconSlug: 'cursor',
     transportLabel: 'JSON-RPC 2.0 over Streamable HTTP',
     configLocationWindows: '%LOCALAPPDATA%\\Hostline\\config\\agent.json',
-    configLocationMacLinux: '~/.local/share/hostline/runtime-credentials.json',
+    configLocationMacLinux: '~/.local/share/hostline/config/agent.json',
     openTargetId: 'hostline-data',
     supportsCustomIcons: false,
     supportsMcpResources: true,

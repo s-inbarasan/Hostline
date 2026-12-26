@@ -323,11 +323,11 @@ export function WebAiSetupPage() {
             Web AI &amp; Connector Setup
           </p>
           <h1 className="mt-2 font-display text-3xl font-bold tracking-tight text-ink sm:text-4xl lg:text-5xl">
-            Connect any Web AI chat or desktop client in 60 seconds.
+            Connect supported desktop, CLI, and Web AI clients safely.
           </h1>
           <p className="mt-3 text-sm leading-relaxed text-ink-muted sm:text-base">
-            Launch Hostline on your Windows PC, start the optional HTTPS tunnel for cloud browsers, and
-            copy the exact connector URL, header, and token into ChatGPT Web, Claude Web, Gemini, or local IDE apps.
+            Local tools (Claude Desktop, Codex CLI, Gemini CLI, Antigravity CLI) connect directly over{' '}
+            <code className="font-mono text-ink">127.0.0.1:48721</code>. Cloud Web AI connectors (eligible ChatGPT and Claude Web plans) require an opt-in HTTPS tunnel; consumer Gemini Web does not currently support custom MCP URLs.
           </p>
           <div className="mt-5 flex flex-wrap items-center gap-3">
             <Link to="/download" className="hl-btn-download">
