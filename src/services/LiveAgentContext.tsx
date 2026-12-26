@@ -75,6 +75,7 @@ interface LiveAgentContextValue {
   rotateClientToken: (clientId: string) => Promise<string | null>;
   cancelToolCall: (requestId: string) => Promise<void>;
   openConfigLocation: (targetId: OpenLocationRequest['targetId']) => Promise<OpenLocationResult | null>;
+  pickFolder: () => Promise<string | null>;
   readResource: (uri: string) => Promise<{ mimeType: string; text: string } | null>;
   browseDirectory: (path: string, cursor?: string) => Promise<DirectoryListingResponse | null>;
   addRoot: (path: string, label: string, access: 'read-only' | 'read-write', allowDelete?: boolean) => Promise<void>;
@@ -87,6 +88,8 @@ interface LiveAgentContextValue {
   updateNetwork: (patch: TunnelConfigPatch) => Promise<void>;
   startTunnel: (opts?: { provider?: NetworkStatus['tunnelProvider']; customTunnelUrl?: string | null }) => Promise<void>;
   stopTunnel: () => Promise<void>;
+  checkTunnel: () => Promise<void>;
+  clearLogs: () => Promise<void>;
   saveConfigJson: (next: string) => Promise<{ ok: boolean; error?: string }>;
   startInventoryScan: (opts?: { elevatedScan?: boolean }) => Promise<void>;
   cancelInventoryScan: () => Promise<void>;
@@ -617,6 +620,23 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
     [client, pushNotice]
   );
 
+  const pickFolder = useCallback(async () => {
+    if (!client) return null;
+    const res = await client.pickFolder();
+    if (!res.ok) {
+      pushNotice('err', res.error.message);
+      return null;
+    }
+    if (!res.data.supported && res.data.message) {
+      pushNotice('info', res.data.message);
+      return null;
+    }
+    if (res.data.cancelled || !res.data.path) {
+      return null;
+    }
+    return res.data.path;
+  }, [client, pushNotice]);
+
   const addRoot = useCallback(
     async (dirPath: string, label: string, access: 'read-only' | 'read-write', allowDelete = false) => {
       if (!client) return;
@@ -759,6 +779,39 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
     pushNotice('info', 'HTTPS tunnel stopped. Loopback-only mode active.');
   }, [client, pushNotice]);
 
+  const checkTunnel = useCallback(async () => {
+    if (!client) return;
+    const res = await client.checkTunnel();
+    if (!res.ok) {
+      pushNotice('err', res.error.message);
+      return;
+    }
+    setNetwork(res.data);
+    setPolicy((prev) => (prev ? { ...prev, remoteTunnelEnabled: res.data.tunnelEnabled } : prev));
+    if (res.data.tunnelEndpoint) {
+      pushNotice(
+        res.data.tunnelReachable ? 'ok' : 'warn',
+        res.data.tunnelReachable
+          ? `Tunnel reachable (${res.data.tunnelLatencyMs ?? '?'} ms).`
+          : res.data.tunnelLastError || 'Tunnel endpoint is currently unreachable.'
+      );
+    } else {
+      pushNotice('info', 'No active tunnel endpoint to probe.');
+    }
+  }, [client, pushNotice]);
+
+  const clearLogs = useCallback(async () => {
+    if (!client) return;
+    const res = await client.clearLogs();
+    if (!res.ok) {
+      pushNotice('err', res.error.message);
+      return;
+    }
+    const next = await client.listLogs(150);
+    if (next.ok) setLogs(next.data);
+    pushNotice('info', 'Console log view cleared. Persistent audit.jsonl is preserved.');
+  }, [client, pushNotice]);
+
   const saveConfigJson = useCallback(
     async (next: string): Promise<{ ok: boolean; error?: string }> => {
       if (!client) return { ok: false, error: 'Agent offline' };
@@ -818,6 +871,7 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
         rotateClientToken,
         cancelToolCall,
         openConfigLocation,
+        pickFolder,
         readResource,
         browseDirectory,
         addRoot,
@@ -830,6 +884,8 @@ export function LiveAgentProvider({ children }: { children: React.ReactNode }) {
         updateNetwork,
         startTunnel,
         stopTunnel,
+        checkTunnel,
+        clearLogs,
         saveConfigJson,
         startInventoryScan,
         cancelInventoryScan,

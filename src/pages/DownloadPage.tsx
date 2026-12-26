@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertCircle, Check, FileCode, HardDrive, Info, Loader2, Terminal } from 'lucide-react';
+import { AlertCircle, Check, Download, Info, Loader2, Terminal } from 'lucide-react';
 import { BRAND } from '../config/brand';
 import { ServiceIcon } from '../components/ServiceIcon';
 import { WindowsMark } from '../components/WindowsMark';
@@ -124,13 +124,13 @@ export function DownloadPage() {
 
             <div
               data-gsap="hero"
-              className="mt-7 grid grid-cols-2 gap-2.5 sm:mt-8 sm:flex sm:flex-wrap sm:items-center sm:gap-3"
+              className="mt-7 flex flex-col gap-3 sm:mt-8 sm:flex-row sm:flex-wrap sm:items-center"
             >
               <button
                 type="button"
                 disabled={downloadState === 'loading'}
                 onClick={() => void triggerDownload(BRAND.installerPath, BRAND.installerFilename)}
-                className="hl-btn-download col-span-2 w-full sm:w-auto"
+                className="hl-btn-download w-full sm:w-auto"
               >
                 {downloadState === 'loading' && downloadedFile === BRAND.installerFilename ? (
                   <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
@@ -143,28 +143,7 @@ export function DownloadPage() {
                     : `Download ${BRAND.installerFilename}`}
                 </span>
               </button>
-              <button
-                type="button"
-                disabled={downloadState === 'loading'}
-                onClick={() => void triggerDownload(BRAND.uninstallerPath, BRAND.uninstallerFilename)}
-                className="hl-btn-secondary w-full px-3 sm:w-auto sm:px-[1.15rem]"
-              >
-                <FileCode className="h-4 w-4 shrink-0 text-ink-muted" strokeWidth={1.75} />
-                <span>Uninstaller</span>
-              </button>
-              <button
-                type="button"
-                disabled={downloadState === 'loading'}
-                onClick={() => void triggerDownload(BRAND.assets.windowsIco, 'hostline.ico')}
-                className="hl-btn-secondary w-full px-3 sm:w-auto sm:px-[1.15rem]"
-              >
-                <HardDrive className="h-4 w-4 shrink-0 text-ink-muted" strokeWidth={1.75} />
-                <span>Icon (.ico)</span>
-              </button>
-              <Link to="/web-ai" className="hl-btn-secondary col-span-2 w-full sm:w-auto">
-                <span>Web AI Setup (ChatGPT, Claude, Gemini)</span>
-              </Link>
-              <Link to="/live" className="hl-btn-secondary col-span-2 w-full sm:w-auto">
+              <Link to="/live" className="hl-btn-secondary w-full sm:w-auto">
                 <Terminal className="h-4 w-4 shrink-0 text-ink-muted" strokeWidth={1.75} />
                 <span>Live console</span>
               </Link>
@@ -216,6 +195,26 @@ export function DownloadPage() {
                   </div>
                 ))}
               </dl>
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3.5 text-xs">
+                <button
+                  type="button"
+                  disabled={downloadState === 'loading'}
+                  onClick={() => void triggerDownload(BRAND.uninstallerPath, BRAND.uninstallerFilename)}
+                  className="hl-link-glide inline-flex items-center gap-1.5 text-ink-muted hover:text-ink disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <span>Uninstaller ({BRAND.uninstallerFilename})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={downloadState === 'loading'}
+                  onClick={() => void triggerDownload(BRAND.assets.windowsIco, 'hostline.ico')}
+                  className="hl-link-glide inline-flex items-center gap-1.5 text-ink-muted hover:text-ink disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <span>Icon (.ico)</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

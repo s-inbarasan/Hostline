@@ -113,8 +113,8 @@ export function LandingPage() {
               data-gsap="hero"
               className="hl-hero-lead mt-4 max-w-lg leading-[1.58] text-ink-muted sm:mt-6"
             >
-              Connect ChatGPT, Claude, Codex, and Antigravity CLI to your workstation through one
-              loopback bridge inside the folders and tools you approve.
+              Connect ChatGPT, Claude, Gemini, Codex, Antigravity, and other AI tools to your
+              workstation through one loopback bridge inside the folders and tools you approve.
             </p>
 
             <div

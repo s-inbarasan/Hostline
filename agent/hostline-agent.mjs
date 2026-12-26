@@ -456,6 +456,8 @@ function registerSecret(secret) {
 function redactSecrets(input) {
   let out = String(input ?? '');
   out = out.replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, 'Bearer [REDACTED]');
+  out = out.replace(/\bhl_tok_[A-Za-z0-9._\-]+/g, '[REDACTED]');
+  out = out.replace(/(["']?(?:operatorToken|csrfToken|issuedToken|token|authorization)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1[REDACTED]');
   for (const s of activeSecrets) {
     if (out.includes(s)) out = out.split(s).join('[REDACTED]');
   }
@@ -601,12 +603,35 @@ const networkState = {
   tunnelLastError: null,
   tunnelStartedAt: null,
   tunnelLastCheckedAt: null,
+  tunnelLatencyMs: null,
+  tunnelReachable: false,
   customTunnelUrl: typeof fileConfig?.tunnel?.customUrl === 'string' ? fileConfig.tunnel.customUrl : null,
   webAiOrigins: Array.isArray(fileConfig?.tunnel?.webAiOrigins) ? fileConfig.tunnel.webAiOrigins : [],
   childProcess: null,
   bytesInWindow: [],
   bytesOutWindow: [],
 };
+
+const currentProcessElevated = (() => {
+  if (process.platform === 'win32') {
+    try {
+      const check = spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+        ],
+        { encoding: 'utf8', shell: false, windowsHide: true, timeout: 4000 }
+      );
+      return check.status === 0 && /^true$/i.test(String(check.stdout || '').trim());
+    } catch {
+      return false;
+    }
+  }
+  return typeof process.getuid === 'function' && process.getuid() === 0;
+})();
 
 function recordTrafficBytes(bytesIn, bytesOut) {
   const now = Date.now();
@@ -912,21 +937,21 @@ const PROMPTS = [
 const DEFAULT_CLIENT_SPECS = [
   {
     clientId: 'claude-desktop',
-    displayName: 'Claude Desktop',
+    displayName: 'Claude',
     vendor: 'anthropic',
     iconSlug: 'claude',
     allowedToolCategories: ['system', 'filesystem', 'terminal'],
   },
   {
     clientId: 'antigravity-cli',
-    displayName: 'Antigravity CLI',
+    displayName: 'Antigravity',
     vendor: 'google',
     iconSlug: 'antigravity',
     allowedToolCategories: ['system', 'filesystem', 'terminal'],
   },
   {
     clientId: 'codex-cli',
-    displayName: 'Codex CLI',
+    displayName: 'Codex',
     vendor: 'codex',
     iconSlug: 'codex',
     allowedToolCategories: ['system', 'filesystem'],
@@ -1941,25 +1966,32 @@ function buildServerIdentity() {
         note: 'ChatGPT applies its own connector UI chrome and does not let local loopback agents override app icons or render custom host UI.',
       },
       {
-        client: 'Claude Desktop',
+        client: 'Claude',
         supportsCustomIcons: false,
         supportsMcpResources: true,
         supportsInteractiveApps: true,
-        note: 'Claude Desktop consumes MCP resources/prompts. Custom sidebar icons remain controlled by Claude Desktop.',
+        note: 'Claude consumes MCP resources and prompts. Custom sidebar icons remain controlled by Claude.',
       },
       {
-        client: 'Antigravity CLI',
+        client: 'Gemini',
         supportsCustomIcons: false,
         supportsMcpResources: true,
         supportsInteractiveApps: false,
-        note: 'Terminal client renders server metadata and walkthrough markdown as plain text.',
+        note: 'Connects over Streamable HTTP where custom MCP endpoints are enabled.',
       },
       {
-        client: 'Codex CLI',
+        client: 'Antigravity',
+        supportsCustomIcons: false,
+        supportsMcpResources: true,
+        supportsInteractiveApps: false,
+        note: 'Renders server metadata and walkthrough markdown cleanly as text.',
+      },
+      {
+        client: 'Codex',
         supportsCustomIcons: false,
         supportsMcpResources: false,
         supportsInteractiveApps: false,
-        note: 'Codex CLI focuses on MCP tool execution and structured text responses.',
+        note: 'Codex focuses on MCP tool execution and structured text responses.',
       },
     ],
   };
@@ -3139,23 +3171,30 @@ const server = http.createServer(async (req, res) => {
     const inv = inventoryEngine.getStatus();
     const detectedRuntimes = Array.isArray(inv?.tools)
       ? inv.tools
-          .filter((t) => t.category === 'runtimes' && t.version)
+          .filter((t) => t.category === 'runtime')
           .slice(0, 12)
-          .map((t) => `${t.name} ${t.version}`)
+          .map((t) => ({
+            id: String(t.id || t.displayName || 'runtime'),
+            name: String(t.displayName || t.id || 'Runtime'),
+            version: typeof t.version === 'string' ? t.version : null,
+            executablePath: typeof t.executablePath === 'string' ? t.executablePath : null,
+            available: Boolean(t.available),
+            optional: !t.recommended,
+          }))
       : [];
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
-    const isAdmin =
-      process.platform === 'win32'
-        ? Boolean(inv?.lastScanElevated)
-        : typeof process.getuid === 'function' && process.getuid() === 0;
+    const kernelVersion =
+      typeof os.version === 'function' && os.version()
+        ? os.version()
+        : os.release();
     return sendOk(
       res,
       {
         hostname: os.hostname(),
         osName: process.platform === 'win32' ? 'Windows' : os.type(),
         osBuild: os.release(),
-        kernelVersion: process.version,
+        kernelVersion,
         architecture: process.arch === 'arm64' ? 'arm64' : 'x64',
         uptimeSeconds: Math.floor(os.uptime()),
         cpuModel: os.cpus()[0]?.model || 'Unknown CPU',
@@ -3165,7 +3204,8 @@ const server = http.createServer(async (req, res) => {
         memoryTotalBytes: totalMem,
         memoryUsedBytes: Math.max(0, totalMem - freeMem),
         windowsUser: os.userInfo().username || process.env.USERNAME || process.env.USER || 'Unknown',
-        elevationState: isAdmin ? 'administrator' : 'standard',
+        elevationState: currentProcessElevated ? 'elevated' : 'standard',
+        agentVersion: AGENT_VERSION,
         detectedRuntimes,
         activeRequests: concurrencyState.activeRequests,
         queuedRequests: concurrencyState.queuedRequests,
@@ -3355,7 +3395,9 @@ const server = http.createServer(async (req, res) => {
       if (lower === 'c:' || lower === systemWinDir || lower.startsWith(`${systemWinDir}\\`)) {
         return sendError(res, 403, 'PERMISSION_DENIED', 'Refusing to allowlist core Windows OS directories.', requestId);
       }
-      fs.mkdirSync(resolvedInput, { recursive: true });
+      if (!fs.existsSync(resolvedInput)) {
+        fs.mkdirSync(resolvedInput, { recursive: true });
+      }
       const realPath = fs.realpathSync(resolvedInput);
       const cmpKey = process.platform === 'win32' ? realPath.toLowerCase() : realPath;
       const existing = canonicalRoots.find((r) => (process.platform === 'win32' ? r.path.toLowerCase() : r.path) === cmpKey);
@@ -3495,6 +3537,95 @@ const server = http.createServer(async (req, res) => {
       return sendOk(res, { supported: true, targetId, resolvedPath, opened: true, message: `Requested OS file manager for ${folderToOpen}` }, requestId);
     } catch (err) {
       return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/v1/fs/pick-folder') {
+    try {
+      if (process.platform === 'win32') {
+        const psScript = [
+          'Add-Type -AssemblyName System.Windows.Forms;',
+          '$owner = New-Object System.Windows.Forms.Form;',
+          '$owner.TopMost = $true;',
+          '$owner.StartPosition = "Manual";',
+          '$owner.Location = New-Object System.Drawing.Point(-32000, -32000);',
+          '$owner.Show();',
+          '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog;',
+          '$dlg.Description = "Select a folder or drive to share with Hostline";',
+          '$dlg.ShowNewFolderButton = $true;',
+          '$res = $dlg.ShowDialog($owner);',
+          '$owner.Dispose();',
+          'if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) { [Console]::Out.Write($dlg.SelectedPath) }',
+        ].join(' ');
+        const picked = await new Promise((resolve, reject) => {
+          const child = spawn(
+            'powershell.exe',
+            ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-Command', psScript],
+            { stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true }
+          );
+          let out = '';
+          let errOut = '';
+          const timer = setTimeout(() => {
+            try { child.kill(); } catch {}
+            reject(Object.assign(new Error('Folder picker timed out.'), { status: 504, code: 'TIMEOUT' }));
+          }, 90000);
+          child.stdout.on('data', (chunk) => { out += chunk.toString('utf8'); });
+          child.stderr.on('data', (chunk) => { errOut += chunk.toString('utf8'); });
+          child.on('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+          child.on('close', (code) => {
+            clearTimeout(timer);
+            if (code !== 0 && !out.trim()) {
+              reject(Object.assign(new Error(errOut.trim() || `Folder picker exited with code ${code}`), { status: 500, code: 'DIALOG_FAILED' }));
+              return;
+            }
+            resolve(out.trim());
+          });
+        });
+        if (!picked) {
+          return sendOk(res, { supported: true, cancelled: true, path: null }, requestId);
+        }
+        const normalized = /^[a-zA-Z]:$/.test(picked) ? `${picked}\\` : picked;
+        assertSafeRawPathInput(normalized);
+        appendAudit('info', 'operator', 'fs.pick_folder', normalized, 'allowed', requestId);
+        return sendOk(res, { supported: true, cancelled: false, path: normalized }, requestId);
+      }
+
+      if (process.platform === 'darwin') {
+        const picked = await new Promise((resolve, reject) => {
+          const child = spawn(
+            'osascript',
+            ['-e', 'POSIX path of (choose folder with prompt "Select a folder to share with Hostline")'],
+            { stdio: ['ignore', 'pipe', 'pipe'], shell: false }
+          );
+          let out = '';
+          child.stdout.on('data', (chunk) => { out += chunk.toString('utf8'); });
+          child.on('error', (err) => reject(err));
+          child.on('close', (code) => {
+            if (code !== 0) return resolve('');
+            resolve(out.trim());
+          });
+        });
+        if (!picked) {
+          return sendOk(res, { supported: true, cancelled: true, path: null }, requestId);
+        }
+        return sendOk(res, { supported: true, cancelled: false, path: picked }, requestId);
+      }
+
+      return sendOk(
+        res,
+        {
+          supported: false,
+          cancelled: true,
+          path: null,
+          message: 'Native folder picker is supported on Windows and macOS desktop agents.',
+        },
+        requestId
+      );
+    } catch (err) {
+      return sendError(res, err.status || 500, err.code || 'DIALOG_FAILED', err.message, requestId);
     }
   }
 
@@ -3829,6 +3960,8 @@ const server = http.createServer(async (req, res) => {
 
         const probe = await probeCustomHttpsTunnel(validated.url);
         networkState.tunnelLastCheckedAt = new Date().toISOString();
+        networkState.tunnelLatencyMs = probe.latencyMs ?? null;
+        networkState.tunnelReachable = Boolean(probe.ok);
         if (!probe.ok) {
           networkState.tunnelEnabled = false;
           networkState.tunnelStatus = 'failed';
@@ -3851,7 +3984,7 @@ const server = http.createServer(async (req, res) => {
         policy.remoteTunnelEnabled = true;
         persistAgentConfig();
         const payload = buildNetworkStatusPayload();
-        appendAudit('warning', 'operator', 'tunnel.started', `custom-https -> ${validated.url} (HTTP ${probe.statusCode})`, 'allowed', requestId);
+        appendAudit('warning', 'operator', 'tunnel.started', `custom-https -> ${validated.url} (HTTP ${probe.statusCode}, ${probe.latencyMs}ms)`, 'allowed', requestId);
         emitEvent('tunnel.updated', payload);
         emitEvent('network.changed', payload);
         return sendOk(res, payload, requestId);
@@ -3862,19 +3995,49 @@ const server = http.createServer(async (req, res) => {
       if (networkState.webAiOrigins.length === 0) networkState.webAiOrigins = [...WEB_AI_DEFAULT_ORIGINS];
       policy.remoteTunnelEnabled = true;
       persistAgentConfig();
-      appendAudit('warning', 'operator', 'tunnel.started', `cloudflared-quick -> ${startedPayload.tunnelEndpoint || 'pending'}`, 'allowed', requestId);
+      appendAudit('warning', 'operator', 'tunnel.started', `cloudflared-quick -> ${startedPayload.tunnelEndpoint || 'pending'} (${startedPayload.tunnelLatencyMs ?? '?'}ms)`, 'allowed', requestId);
       emitEvent('tunnel.updated', startedPayload);
       emitEvent('network.changed', startedPayload);
       return sendOk(res, startedPayload, requestId);
     } catch (err) {
       networkState.tunnelEnabled = false;
       networkState.tunnelStatus = 'failed';
+      networkState.tunnelReachable = false;
+      networkState.tunnelLatencyMs = null;
       networkState.tunnelLastError = err.message;
       networkState.tunnelLastCheckedAt = new Date().toISOString();
       policy.remoteTunnelEnabled = false;
       emitEvent('tunnel.updated', buildNetworkStatusPayload());
       return sendError(res, err.status || 400, err.code || 'INVALID_REQUEST', err.message, requestId);
     }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/v1/network/tunnel/check') {
+    if (!networkState.tunnelEndpoint) {
+      networkState.tunnelReachable = false;
+      networkState.tunnelLatencyMs = null;
+      networkState.tunnelLastCheckedAt = new Date().toISOString();
+      const payload = buildNetworkStatusPayload();
+      return sendOk(res, payload, requestId);
+    }
+    const probe = await probeCustomHttpsTunnel(networkState.tunnelEndpoint, 5000);
+    networkState.tunnelLastCheckedAt = new Date().toISOString();
+    networkState.tunnelLatencyMs = probe.latencyMs ?? null;
+    networkState.tunnelReachable = Boolean(probe.ok);
+    if (probe.ok) {
+      networkState.tunnelLastError = null;
+      if (networkState.tunnelEnabled) networkState.tunnelStatus = 'connected';
+      recordLog('INFO', 'tunnel', `Tunnel reachability OK (${probe.statusCode}, ${probe.latencyMs}ms).`);
+    } else {
+      networkState.tunnelLastError = probe.error || 'Tunnel endpoint unreachable.';
+      networkState.tunnelStatus = 'failed';
+      networkState.tunnelEnabled = false;
+      policy.remoteTunnelEnabled = false;
+      recordLog('WARN', 'tunnel', `Tunnel reachability check failed: ${networkState.tunnelLastError}`);
+    }
+    const payload = buildNetworkStatusPayload();
+    emitEvent('tunnel.updated', payload);
+    return sendOk(res, payload, requestId);
   }
 
   if (req.method === 'POST' && pathname === '/api/v1/network/tunnel/stop') {
@@ -3935,6 +4098,12 @@ const server = http.createServer(async (req, res) => {
     const limit = Math.max(1, Math.min(300, Number(parsedUrl.searchParams.get('limit') || 150)));
     return sendOk(res, logEntries.slice(0, limit), requestId);
   }
+  if (req.method === 'POST' && pathname === '/api/v1/logs/clear') {
+    const cleared = logEntries.length;
+    logEntries.length = 0;
+    recordLog('INFO', 'console', `Operator cleared in-memory console log view (${cleared} entries). Persistent audit.jsonl preserved.`);
+    return sendOk(res, { cleared }, requestId);
+  }
 
   return sendError(res, 404, 'NOT_FOUND', `Route not found: ${req.method} ${pathname}`, requestId);
 });
@@ -3990,10 +4159,11 @@ function validateHttpsTunnelUrl(raw) {
 function probeCustomHttpsTunnel(originUrl, timeoutMs = 4500) {
   return new Promise((resolve) => {
     let settled = false;
+    const startedAt = Date.now();
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      resolve(result);
+      resolve({ ...result, latencyMs: Date.now() - startedAt });
     };
     let parsed;
     try {
@@ -4033,6 +4203,18 @@ function probeCustomHttpsTunnel(originUrl, timeoutMs = 4500) {
   });
 }
 
+async function probeTunnelWithRetries(originUrl, attempts = 4, delayMs = 1200) {
+  let lastProbe = { ok: false, error: 'No reachability attempt completed.', latencyMs: null };
+  for (let i = 0; i < attempts; i += 1) {
+    lastProbe = await probeCustomHttpsTunnel(originUrl, 4500);
+    if (lastProbe.ok) return lastProbe;
+    if (i < attempts - 1) {
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  return lastProbe;
+}
+
 function buildNetworkStatusPayload() {
   const cfPath = resolveCloudflaredPath();
   const traffic = getTrafficTotalsLastMin();
@@ -4054,6 +4236,8 @@ function buildNetworkStatusPayload() {
     tunnelLastError: networkState.tunnelLastError,
     tunnelStartedAt: networkState.tunnelStartedAt,
     tunnelLastCheckedAt: networkState.tunnelLastCheckedAt,
+    tunnelLatencyMs: networkState.tunnelLatencyMs,
+    tunnelReachable: networkState.tunnelReachable,
     customTunnelUrl: networkState.customTunnelUrl,
     webAiOrigins: networkState.webAiOrigins,
     lastHealthCheckMs: 1,
@@ -4075,6 +4259,8 @@ async function stopTunnelInternal(reason = 'stopped', finalStatus = 'disabled') 
   networkState.tunnelEndpoint = null;
   networkState.tunnelStartedAt = null;
   networkState.tunnelLastError = null;
+  networkState.tunnelLatencyMs = null;
+  networkState.tunnelReachable = false;
   networkState.tunnelLastCheckedAt = new Date().toISOString();
   policy.remoteTunnelEnabled = false;
   recordLog('INFO', 'tunnel', `HTTPS tunnel stopped (${reason}).`);
@@ -4094,6 +4280,8 @@ function startCloudflaredQuickTunnel() {
     networkState.tunnelStatus = 'starting';
     networkState.tunnelLastError = null;
     networkState.tunnelEndpoint = null;
+    networkState.tunnelLatencyMs = null;
+    networkState.tunnelReachable = false;
     networkState.tunnelLastCheckedAt = new Date().toISOString();
 
     const child = spawn(
@@ -4103,18 +4291,20 @@ function startCloudflaredQuickTunnel() {
     );
     networkState.childProcess = child;
     let settled = false;
+    let probingUrl = null;
 
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      // Never fake connected when cloudflared did not publish an HTTPS URL in time
       try { killProcessTree(child); } catch { /* ignore */ }
       if (networkState.childProcess === child) networkState.childProcess = null;
       networkState.tunnelEnabled = false;
       networkState.tunnelStatus = 'failed';
       networkState.tunnelEndpoint = null;
       networkState.tunnelStartedAt = null;
-      networkState.tunnelLastError = 'Timed out waiting for cloudflared to assign a public HTTPS URL.';
+      networkState.tunnelLatencyMs = null;
+      networkState.tunnelReachable = false;
+      networkState.tunnelLastError = 'Timed out waiting for cloudflared to publish a reachable public HTTPS URL.';
       networkState.tunnelLastCheckedAt = new Date().toISOString();
       policy.remoteTunnelEnabled = false;
       emitEvent('tunnel.updated', buildNetworkStatusPayload());
@@ -4122,24 +4312,54 @@ function startCloudflaredQuickTunnel() {
       err.code = 'TUNNEL_TIMEOUT';
       err.status = 504;
       reject(err);
-    }, 15000);
+    }, 22000);
     timer.unref?.();
 
     const inspectChunk = (chunk) => {
       const text = chunk.toString('utf8');
       const m = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-      if (m) {
-        networkState.tunnelEndpoint = m[0];
-        networkState.tunnelEnabled = true;
-        networkState.tunnelStatus = 'connected';
-        networkState.tunnelStartedAt = new Date().toISOString();
+      if (m && !probingUrl && !settled) {
+        const candidateUrl = m[0];
+        probingUrl = candidateUrl;
+        networkState.tunnelEndpoint = candidateUrl;
+        networkState.tunnelStatus = 'starting';
         networkState.tunnelLastCheckedAt = new Date().toISOString();
         emitEvent('tunnel.updated', buildNetworkStatusPayload());
-        if (!settled) {
+        recordLog('INFO', 'tunnel', `cloudflared assigned ${candidateUrl}; verifying external HTTPS reachability...`);
+
+        probeTunnelWithRetries(candidateUrl, 4, 1200).then((probe) => {
+          if (settled || networkState.childProcess !== child) return;
+          networkState.tunnelLastCheckedAt = new Date().toISOString();
+          networkState.tunnelLatencyMs = probe.latencyMs ?? null;
+          if (!probe.ok) {
+            settled = true;
+            clearTimeout(timer);
+            try { killProcessTree(child); } catch { /* ignore */ }
+            if (networkState.childProcess === child) networkState.childProcess = null;
+            networkState.tunnelEnabled = false;
+            networkState.tunnelStatus = 'failed';
+            networkState.tunnelEndpoint = null;
+            networkState.tunnelStartedAt = null;
+            networkState.tunnelReachable = false;
+            networkState.tunnelLastError = probe.error || 'Assigned cloudflared URL did not respond to HTTPS reachability check.';
+            policy.remoteTunnelEnabled = false;
+            emitEvent('tunnel.updated', buildNetworkStatusPayload());
+            const err = new Error(networkState.tunnelLastError);
+            err.code = 'TUNNEL_UNREACHABLE';
+            err.status = 502;
+            reject(err);
+            return;
+          }
           settled = true;
           clearTimeout(timer);
+          networkState.tunnelEnabled = true;
+          networkState.tunnelStatus = 'connected';
+          networkState.tunnelReachable = true;
+          networkState.tunnelLastError = null;
+          networkState.tunnelStartedAt = new Date().toISOString();
+          emitEvent('tunnel.updated', buildNetworkStatusPayload());
           resolve(buildNetworkStatusPayload());
-        }
+        });
       }
     };
 
@@ -4149,6 +4369,8 @@ function startCloudflaredQuickTunnel() {
       networkState.childProcess = null;
       networkState.tunnelEnabled = false;
       networkState.tunnelStatus = 'failed';
+      networkState.tunnelReachable = false;
+      networkState.tunnelLatencyMs = null;
       networkState.tunnelLastError = err.message;
       networkState.tunnelLastCheckedAt = new Date().toISOString();
       policy.remoteTunnelEnabled = false;
@@ -4165,6 +4387,8 @@ function startCloudflaredQuickTunnel() {
         networkState.tunnelEnabled = false;
         networkState.tunnelStatus = code && code !== 0 ? 'failed' : 'stopped';
         networkState.tunnelEndpoint = null;
+        networkState.tunnelReachable = false;
+        networkState.tunnelLatencyMs = null;
         networkState.tunnelLastCheckedAt = new Date().toISOString();
         policy.remoteTunnelEnabled = false;
         emitEvent('tunnel.updated', buildNetworkStatusPayload());

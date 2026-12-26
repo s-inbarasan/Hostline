@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { Menu, X } from 'lucide-react';
+import { Menu, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react';
 import { BackButton } from '../../components/BackButton';
 import { BrandLogo } from '../../components/BrandLogo';
 import { ScanSyncBanner, ScanSyncHeaderControl } from '../../components/ScanSyncBar';
@@ -19,8 +19,27 @@ export function DashboardLayout({
   children: React.ReactNode;
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('hostline.sidebarCollapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const navigate = useNavigate();
   const viewport = useViewportProfile();
+
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('hostline.sidebarCollapsed', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -84,17 +103,55 @@ export function DashboardLayout({
         />
       )}
 
-      {/* Clean 7-Section Sidebar */}
+      {/* Clean Collapsible 7-Section Sidebar */}
       <aside
         id="preview-dashboard-sidebar"
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-line bg-canvas transition-transform duration-200 lg:static lg:translate-x-0 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-line bg-canvas transition-[width,transform] duration-200 ease-out lg:static lg:translate-x-0 ${
+          sidebarCollapsed ? 'lg:w-[68px]' : 'lg:w-64'
+        } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
-        <div className="flex h-14 items-center justify-between border-b border-line px-4">
-          <Link to="/" className="shrink-0">
-            <BrandLogo size="sm" />
-          </Link>
+        <div
+          className={`flex h-14 items-center border-b border-line ${
+            sidebarCollapsed ? 'justify-between px-4 lg:justify-center lg:px-0' : 'justify-between px-4'
+          }`}
+        >
+          {sidebarCollapsed ? (
+            <>
+              <Link to="/" className="shrink-0 lg:hidden">
+                <BrandLogo size="sm" />
+              </Link>
+              <button
+                type="button"
+                onClick={toggleSidebarCollapsed}
+                title="Expand sidebar"
+                aria-label="Expand sidebar"
+                className="group relative hidden h-9 w-9 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-surface hover:text-ink lg:inline-flex"
+              >
+                <span className="inline-flex items-center justify-center transition-opacity duration-150 group-hover:opacity-0">
+                  <BrandLogo size="sm" showWordmark={false} />
+                </span>
+                <PanelLeftOpen
+                  className="pointer-events-none absolute h-4 w-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                  strokeWidth={1.75}
+                />
+              </button>
+            </>
+          ) : (
+            <>
+              <Link to="/" className="shrink-0">
+                <BrandLogo size="sm" />
+              </Link>
+              <button
+                type="button"
+                onClick={toggleSidebarCollapsed}
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+                className="hidden h-8 w-8 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-surface hover:text-ink lg:inline-flex"
+              >
+                <PanelLeftClose className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
@@ -105,8 +162,13 @@ export function DashboardLayout({
           </button>
         </div>
 
-        <nav className="hl-scroll flex-1 overflow-y-auto px-3 py-4" aria-label="Dashboard sections">
-          <p className="mb-2 px-2.5 text-[11px] font-medium text-ink-subtle">Workspace</p>
+        <nav
+          className={`hl-scroll flex-1 overflow-y-auto py-4 ${sidebarCollapsed ? 'px-3 lg:px-2' : 'px-3'}`}
+          aria-label="Dashboard sections"
+        >
+          <p className={`mb-2 px-2.5 text-[11px] font-medium text-ink-subtle ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+            Workspace
+          </p>
           <div className="space-y-1">
             {UNIFIED_NAV_ITEMS.map(({ id, label, subtitle, icon: Icon }) => {
               const to = id === 'home' ? '/html-dev' : `/html-dev/${id}`;
@@ -115,17 +177,26 @@ export function DashboardLayout({
                   key={id}
                   to={to}
                   end={id === 'home'}
+                  title={sidebarCollapsed ? label : undefined}
+                  aria-label={label}
                   onClick={() => setSidebarOpen(false)}
                   className={() =>
-                    `flex items-start gap-2.5 rounded-md px-2.5 py-2 text-xs transition-colors ${
+                    `flex items-center rounded-md text-xs transition-colors ${
+                      sidebarCollapsed
+                        ? 'gap-2.5 px-2.5 py-2 lg:mx-auto lg:h-10 lg:w-10 lg:justify-center lg:gap-0 lg:px-0 lg:py-0'
+                        : 'items-start gap-2.5 px-2.5 py-2'
+                    } ${
                       activeSection === id
                         ? 'bg-accent-soft text-accent font-medium'
                         : 'text-ink-muted hover:bg-surface hover:text-ink'
                     }`
                   }
                 >
-                  <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                  <div className="min-w-0">
+                  <Icon
+                    className={`shrink-0 ${sidebarCollapsed ? 'h-3.5 w-3.5 lg:h-[18px] lg:w-[18px]' : 'mt-0.5 h-3.5 w-3.5'}`}
+                    strokeWidth={1.75}
+                  />
+                  <div className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
                     <p className="truncate leading-tight">{label}</p>
                     <p className="truncate text-[10px] font-normal text-ink-subtle">{subtitle}</p>
                   </div>
@@ -135,37 +206,52 @@ export function DashboardLayout({
           </div>
         </nav>
 
-        <div className="border-t border-line px-4 py-3 text-[11px] text-ink-subtle">
-          <div className="flex items-center justify-between">
+        <div
+          className={`border-t border-line py-3 text-[11px] text-ink-subtle ${
+            sidebarCollapsed ? 'px-4 lg:flex lg:flex-col lg:items-center lg:gap-2.5 lg:px-2' : 'px-4'
+          }`}
+        >
+          <div className={`flex items-center justify-between ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
             <span>Preview sandbox</span>
             <Link to="/" className="hl-link-glide font-medium text-ink-muted hover:text-ink">
               Exit to site
             </Link>
           </div>
-          <p className="mt-1 font-mono text-[10px]">
+          <p className={`mt-1 font-mono text-[10px] ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
             {BRAND.loopbackHost}:{BRAND.defaultPort} (sample data)
           </p>
-          <Link to="/live" className="hl-link-glide mt-2 inline-flex font-medium text-ink">
+          <Link
+            to="/live"
+            className={`hl-link-glide mt-2 inline-flex font-medium text-ink ${sidebarCollapsed ? 'lg:hidden' : ''}`}
+          >
             Connect live local agent →
           </Link>
-          <div className="mt-3 flex items-center gap-3 border-t border-line pt-2.5">
+          <div
+            className={`mt-3 flex items-center gap-3 border-t border-line pt-2.5 ${
+              sidebarCollapsed ? 'lg:mt-0 lg:flex-col lg:gap-2 lg:border-t-0 lg:pt-0' : ''
+            }`}
+          >
             <a
               href={BRAND.repositoryUrl}
               target="_blank"
               rel="noreferrer"
+              title="GitHub"
+              aria-label="GitHub"
               className="hl-link-glide inline-flex items-center gap-1.5 text-[11px] hover:text-ink"
             >
-              <ServiceIcon name="github" size={13} />
-              <span>GitHub</span>
+              <ServiceIcon name="github" size={14} />
+              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>GitHub</span>
             </a>
             <a
               href={BRAND.supportUrl}
               target="_blank"
               rel="noreferrer"
+              title="Buy me a coffee"
+              aria-label="Buy me a coffee"
               className="hl-link-glide inline-flex items-center gap-1.5 text-[11px] hover:text-ink"
             >
-              <ServiceIcon name="buymeacoffee" size={13} />
-              <span>Coffee</span>
+              <ServiceIcon name="buymeacoffee" size={14} />
+              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Coffee</span>
             </a>
           </div>
         </div>

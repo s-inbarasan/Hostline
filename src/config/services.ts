@@ -64,7 +64,7 @@ export const SERVICE_ICONS: Record<string, ServiceIconMeta> = {
   },
   antigravity: {
     slug: 'antigravity',
-    label: 'Antigravity CLI',
+    label: 'Antigravity',
     monogram: 'AG',
     accentBg: '#1F2937',
     lightUrl: `${CDN_BASE}/antigravity.svg`,

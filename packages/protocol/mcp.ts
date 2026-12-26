@@ -268,6 +268,8 @@ export interface NetworkStatus {
   tunnelLastError?: string | null;
   tunnelStartedAt?: string | null;
   tunnelLastCheckedAt?: string | null;
+  tunnelLatencyMs?: number | null;
+  tunnelReachable?: boolean;
   customTunnelUrl?: string | null;
   webAiOrigins?: string[];
   lastHealthCheckMs: number;

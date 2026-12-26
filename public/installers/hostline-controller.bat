@@ -186,7 +186,7 @@ echo   ^|  Hostline AI Connections                                           ^|
 echo   +--------------------------------------------------------------------+
 echo.
 echo     [1] Generate one-time dashboard pairing code (5 min, single use^)
-echo     [2] Open Web AI Setup Page (ChatGPT / Claude / Gemini compatibility^)
+echo     [2] Open AI Client Setup Guides (ChatGPT / Claude / Gemini / Codex / Antigravity^)
 echo     [3] Manage optional HTTPS Tunnel (cloudflared^)
 echo     [0] Back to main menu
 echo.
@@ -522,7 +522,7 @@ if not "%HL_IS_RUNNING%"=="1" (
 )
 echo     [1] Start Cloudflare Quick Tunnel (cloudflared^)
 echo     [2] Stop active HTTPS Tunnel
-echo     [3] Open Web AI Setup Page (ChatGPT / Claude / Gemini^)
+echo     [3] Open AI Client Setup Guides (ChatGPT / Claude / Gemini / Codex / Antigravity^)
 echo     [0] Back to main menu
 echo.
 set "HL_TUN_OPT="
@@ -537,7 +537,7 @@ if "%HL_TUN_OPT%"=="1" (
             if "%HL_CF_OK%"=="1" winget install --id Cloudflare.cloudflared -e --accept-source-agreements --accept-package-agreements
         )
     )
-    powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; $vRaw = & node (Join-Path $env:HL_SOURCE_DIR 'agent\hostline-agent.mjs') --data-dir $env:HL_INSTALL_DIR --reveal-vault 2>$null | Out-String; if (-not $vRaw) { throw 'Could not unseal DPAPI vault for operator auth.' }; $creds = $vRaw | ConvertFrom-Json; $hdrs = @{ Authorization = ('Bearer ' + $creds.operatorToken); 'X-Hostline-CSRF' = $creds.csrfToken; 'Content-Type' = 'application/json' }; $url = 'http://127.0.0.1:' + $env:HL_PORT + '/api/v1/network/tunnel/start'; $body = @{ provider = 'cloudflared-quick' } | ConvertTo-Json -Compress; $resp = Invoke-RestMethod -Uri $url -Method Post -Headers $hdrs -Body $body -TimeoutSec 20; if ($resp.ok -and $resp.data.tunnelEndpoint) { Write-Output ('  [OK] HTTPS Tunnel ready: ' + $resp.data.tunnelEndpoint + '/mcp'); Write-Output '  Paste that URL + a Client Bearer Token into https://hostline.vercel.app/web-ai' } else { Write-Output '  [WARN] Tunnel started; check Live Dashboard Network panel for endpoint.' } } catch { Write-Output ('  [ERROR] ' + $_.Exception.Message) }"
+    powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { $ErrorActionPreference='Stop'; $vRaw = & node (Join-Path $env:HL_SOURCE_DIR 'agent\hostline-agent.mjs') --data-dir $env:HL_INSTALL_DIR --reveal-vault 2>$null | Out-String; if (-not $vRaw) { throw 'Could not unseal DPAPI vault for operator auth.' }; $creds = $vRaw | ConvertFrom-Json; $hdrs = @{ Authorization = ('Bearer ' + $creds.operatorToken); 'X-Hostline-CSRF' = $creds.csrfToken; 'Content-Type' = 'application/json' }; $url = 'http://127.0.0.1:' + $env:HL_PORT + '/api/v1/network/tunnel/start'; $body = @{ provider = 'cloudflared-quick' } | ConvertTo-Json -Compress; $resp = Invoke-RestMethod -Uri $url -Method Post -Headers $hdrs -Body $body -TimeoutSec 20; if ($resp.ok -and $resp.data.tunnelEndpoint) { Write-Output ('  [OK] HTTPS Tunnel ready: ' + $resp.data.tunnelEndpoint + '/mcp'); Write-Output '  Paste that URL + a Client Bearer Token into your AI client (see Connections in http://127.0.0.1:' + $env:HL_PORT + '/live)' } else { Write-Output '  [WARN] Tunnel started; check Live Dashboard Network panel for endpoint.' } } catch { Write-Output ('  [ERROR] ' + $_.Exception.Message) }"
     echo.
     pause
     goto :menu_loop
@@ -553,7 +553,7 @@ goto :menu_loop
 
 :opt_web_ai
 echo.
-set "HL_WEB_AI_URL=https://hostline.vercel.app/web-ai"
+set "HL_WEB_AI_URL=https://hostline.vercel.app/html-dev/connections"
 echo   Opening %HL_WEB_AI_URL% ...
 powershell.exe -NoProfile -Command "$u=$env:HL_WEB_AI_URL; try { Start-Process -FilePath $u; exit 0 } catch { exit 1 }"
 if errorlevel 1 echo   Open manually: %HL_WEB_AI_URL%

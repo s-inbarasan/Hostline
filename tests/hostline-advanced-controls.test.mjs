@@ -476,8 +476,17 @@ async function runTests() {
       assert.equal(sys.cpuCoresPhysical, null);
       assert.ok(sys.cpuUsagePercent === null || typeof sys.cpuUsagePercent === 'number');
       assert.ok(typeof sys.windowsUser === 'string' && sys.windowsUser.length > 0);
-      assert.ok(sys.elevationState === 'standard' || sys.elevationState === 'administrator');
+      assert.ok(sys.elevationState === 'standard' || sys.elevationState === 'elevated');
+      assert.equal(sys.agentVersion, '0.5.0');
+      assert.ok(typeof sys.kernelVersion === 'string' && sys.kernelVersion.length > 0 && !/^v\d+\.\d+\.\d+$/.test(sys.kernelVersion));
       assert.ok(Array.isArray(sys.detectedRuntimes));
+      for (const rt of sys.detectedRuntimes) {
+        assert.equal(typeof rt, 'object');
+        assert.equal(typeof rt.id, 'string');
+        assert.equal(typeof rt.name, 'string');
+        assert.equal(typeof rt.available, 'boolean');
+        assert.equal(typeof rt.optional, 'boolean');
+      }
       assert.ok(typeof sys.collectedAt === 'string');
 
       const volRes = await fetch(`${baseUrl}/api/v1/storage/volumes`, {
@@ -555,6 +564,60 @@ async function runTests() {
       pass('10. loopback agent serves built dist/ SPA routes and blocks traversal/remote access');
     } else {
       pass('10. (skipped static HTML assertion because dist/index.html is not built yet)');
+    }
+
+    // 11. Tunnel reachability check, log view clear, and client root reconciliation
+    {
+      const chkRes = await fetch(`${baseUrl}/api/v1/network/tunnel/check`, {
+        method: 'POST',
+        headers: opHeaders(),
+      });
+      assert.equal(chkRes.status, 200);
+      const chk = (await chkRes.json()).data;
+      assert.equal(chk.tunnelReachable, false);
+      assert.equal(chk.tunnelLatencyMs, null);
+
+      const clearRes = await fetch(`${baseUrl}/api/v1/logs/clear`, {
+        method: 'POST',
+        headers: opHeaders(),
+      });
+      assert.equal(clearRes.status, 200);
+      const logsAfter = (await (await fetch(`${baseUrl}/api/v1/logs`, {
+        headers: { Authorization: `Bearer ${operatorToken}` },
+      })).json()).data;
+      assert.equal(logsAfter.length, 1);
+      assert.ok(logsAfter[0].message.includes('audit.jsonl preserved'));
+
+      // Verify POST /api/v1/mcp/clients reconciles allowedRootIds cleanly
+      const recDir = path.join(tmpRoot, 'reconcile-root');
+      fs.mkdirSync(recDir, { recursive: true });
+      const addRec = await fetch(`${baseUrl}/api/v1/roots`, {
+        method: 'POST',
+        headers: opHeaders(),
+        body: JSON.stringify({ path: recDir, label: 'ReconcileRoot', access: 'read-only' }),
+      });
+      assert.equal(addRec.status, 201);
+      const recRootId = (await addRec.json()).data.id;
+
+      const createCli = await fetch(`${baseUrl}/api/v1/mcp/clients`, {
+        method: 'POST',
+        headers: opHeaders(),
+        body: JSON.stringify({
+          displayName: 'ReconcileTestClient',
+          vendor: 'custom',
+          allowedToolCategories: ['filesystem'],
+          allowedRootIds: [recRootId],
+        }),
+      });
+      assert.equal(createCli.status, 201);
+      const created = (await createCli.json()).data.client;
+      assert.ok(created.allowedRootIds.includes(recRootId));
+
+      await fetch(`${baseUrl}/api/v1/roots/${encodeURIComponent(recRootId)}`, {
+        method: 'DELETE',
+        headers: opHeaders(),
+      });
+      pass('11. tunnel reachability check, log view clear, and POST client root reconciliation pass');
     }
 
     console.log(`\nAll ${results.length} Hostline advanced control & concurrency tests passed.`);

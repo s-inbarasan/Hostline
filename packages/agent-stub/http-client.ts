@@ -70,12 +70,19 @@ export class HostlineAgentClient {
     this.config = { ...config, baseUrl: parsed.origin };
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<ResultEnvelope<T>> {
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    timeoutMsOverride?: number
+  ): Promise<ResultEnvelope<T>> {
     const requestId = crypto.randomUUID();
     const token = this.config.getAccessToken();
     const csrf = this.config.getCsrfToken();
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), this.config.timeoutMs ?? 8000);
+    const timer = window.setTimeout(
+      () => controller.abort(),
+      timeoutMsOverride ?? this.config.timeoutMs ?? 8000
+    );
 
     try {
       const headers = new Headers(init.headers);
@@ -306,6 +313,14 @@ export class HostlineAgentClient {
     });
   }
 
+  pickFolder() {
+    return this.request<{ supported: boolean; cancelled: boolean; path: string | null; message?: string }>(
+      '/api/v1/fs/pick-folder',
+      { method: 'POST' },
+      95000
+    );
+  }
+
   getSecurityPolicy() {
     return this.request<SecurityPolicy>('/api/v1/security/policy');
   }
@@ -344,6 +359,12 @@ export class HostlineAgentClient {
     });
   }
 
+  checkTunnel() {
+    return this.request<NetworkStatus>('/api/v1/network/tunnel/check', {
+      method: 'POST',
+    });
+  }
+
   getConfig() {
     return this.request<AgentConfigSnapshot>('/api/v1/config');
   }
@@ -362,6 +383,12 @@ export class HostlineAgentClient {
 
   listLogs(limit = 150) {
     return this.request<AgentLogEntry[]>(`/api/v1/logs?limit=${limit}`);
+  }
+
+  clearLogs() {
+    return this.request<{ cleared: number }>('/api/v1/logs/clear', {
+      method: 'POST',
+    });
   }
 
   subscribeEvents(onEvent: (event: AgentEvent) => void, onError?: () => void): () => void {

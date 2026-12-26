@@ -1197,8 +1197,8 @@ if "%S_CODE%"=="0" (
     if "%HL_LAUNCHED%"=="0" echo     - Start agent : pushd "%HL_SOURCE_DIR%" ^&^& npm run %HL_SCR_AGENT% -- --data-dir "%HL_INSTALL_DIR%" --port %HL_PORT%
     echo     - Lifecycle   : powershell -ExecutionPolicy Bypass -File "%HL_SOURCE_DIR%\agent\hostline-lifecycle.ps1" -Action status -DataDir "%HL_INSTALL_DIR%"
     echo     - Reveal keys : node "%HL_SOURCE_DIR%\agent\hostline-agent.mjs" --data-dir "%HL_INSTALL_DIR%" --reveal-vault
-    echo     - Live UI     : https://hostline.vercel.app/live (tokens stay sealed in %HL_INSTALL_DIR%\vault.dpapi.json^)
-    echo     - Web AI Setup: https://hostline.vercel.app/web-ai (ChatGPT Web, Claude Web, Gemini, IDE guides^)
+    echo     - Live UI     : http://127.0.0.1:%HL_PORT%/live (local monitoring console; tokens stay sealed in %HL_INSTALL_DIR%\vault.dpapi.json^)
+    echo     - AI Clients  : https://hostline.vercel.app/html-dev/connections (ChatGPT, Claude, Gemini, Codex, Antigravity guides^)
     echo     - Uninstall   : run "%HL_INSTALL_DIR%\hostline-uninstall.bat" (never removes Node.js or user projects^)
 ) else (
     echo   Troubleshooting:

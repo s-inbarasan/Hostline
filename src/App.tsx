@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ThemeProvider } from './theme/ThemeContext';
 import { PublicLayout } from './components/PublicLayout';
 import { LandingPage } from './pages/LandingPage';
@@ -10,7 +10,6 @@ import { LiveAgentPage } from './pages/LiveAgentPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PrecisionCursor } from './components/PrecisionCursor';
 import { LegalPage } from './pages/LegalPage';
-import { WebAiSetupPage } from './pages/WebAiSetupPage';
 import { useViewportProfile } from './utils/useViewportProfile';
 
 import { BRAND } from './config/brand';
@@ -131,14 +130,7 @@ export default function App() {
                 </PublicLayout>
               }
             />
-            <Route
-              path="/web-ai"
-              element={
-                <PublicLayout>
-                  <WebAiSetupPage />
-                </PublicLayout>
-              }
-            />
+            <Route path="/web-ai" element={<Navigate to="/html-dev/connections" replace />} />
             <Route path="/live" element={<LiveAgentPage />} />
             <Route path="/html-dev" element={<DashboardPage />} />
             <Route path="/html-dev/:section" element={<DashboardPage />} />

@@ -215,7 +215,7 @@ to prevent overlapping partial writes.`,
 export const PREVIEW_CLIENTS: ClientConnection[] = [
   {
     clientId: 'cli-claude',
-    displayName: 'Claude Desktop',
+    displayName: 'Claude',
     vendor: 'anthropic',
     iconSlug: 'claude',
     sessionId: 'sess_cl_92f8a1',
@@ -234,7 +234,7 @@ export const PREVIEW_CLIENTS: ClientConnection[] = [
   },
   {
     clientId: 'cli-codex',
-    displayName: 'Codex CLI',
+    displayName: 'Codex',
     vendor: 'codex',
     iconSlug: 'codex',
     sessionId: 'sess_cx_44d1e0',
@@ -253,7 +253,7 @@ export const PREVIEW_CLIENTS: ClientConnection[] = [
   },
   {
     clientId: 'cli-chatgpt',
-    displayName: 'ChatGPT Desktop',
+    displayName: 'ChatGPT',
     vendor: 'openai',
     iconSlug: 'chatgpt',
     sessionId: 'sess_oa_17c3b9',
@@ -272,7 +272,7 @@ export const PREVIEW_CLIENTS: ClientConnection[] = [
   },
   {
     clientId: 'cli-antigravity',
-    displayName: 'Antigravity CLI',
+    displayName: 'Antigravity',
     vendor: 'google',
     iconSlug: 'antigravity',
     sessionId: 'sess_ag_60e4d2',
@@ -392,15 +392,15 @@ export const PREVIEW_PROCESSES: ProcessEntry[] = [
 ];
 
 export const PREVIEW_TOOL_CALLS: ToolCallRecord[] = [
-  { requestId: 'req_0194e1a', timestamp: secsAgo(18), clientId: 'cli-antigravity', clientName: 'Antigravity CLI', sessionId: 'sess_ag_60e4d2', toolName: 'search.ripgrep', category: 'search', argumentsSummary: 'pattern="AdvisoryLock" root="D:\\Projects\\desktop-agent"', status: 'running', durationMs: 142 },
-  { requestId: 'req_0194e19', timestamp: secsAgo(44), clientId: 'cli-claude', clientName: 'Claude Desktop', sessionId: 'sess_cl_92f8a1', toolName: 'term.exec', category: 'terminal', argumentsSummary: 'session=term-01 cmd="npm test -- --reporter=dot"', status: 'completed', durationMs: 1488, exitCode: 0 },
-  { requestId: 'req_0194e18', timestamp: minsAgo(2), clientId: 'cli-codex', clientName: 'Codex CLI', sessionId: 'sess_cx_44d1e0', toolName: 'fs.read_file', category: 'filesystem', argumentsSummary: 'path="D:\\Projects\\desktop-agent\\policy.defaults.json"', status: 'completed', durationMs: 19, exitCode: 0 },
-  { requestId: 'req_0194e17', timestamp: minsAgo(4), clientId: 'cli-chatgpt', clientName: 'ChatGPT Desktop', sessionId: 'sess_oa_17c3b9', toolName: 'fs.list_directory', category: 'filesystem', argumentsSummary: 'path="D:\\Specs" limit=50', status: 'completed', durationMs: 11, exitCode: 0 },
-  { requestId: 'req_0194e16', timestamp: minsAgo(7), clientId: 'cli-codex', clientName: 'Codex CLI', sessionId: 'sess_cx_44d1e0', toolName: 'fs.write_file', category: 'filesystem', argumentsSummary: 'path="C:\\Windows\\System32\\drivers\\etc\\hosts"', status: 'denied', durationMs: 2, errorMessage: 'PATH_OUTSIDE_ALLOWLIST: target is outside approved roots.' },
-  { requestId: 'req_0194e15', timestamp: minsAgo(11), clientId: 'cli-claude', clientName: 'Claude Desktop', sessionId: 'sess_cl_92f8a1', toolName: 'fs.list_directory', category: 'filesystem', argumentsSummary: 'path="D:\\Projects\\ledger-api\\src"', status: 'completed', durationMs: 14, exitCode: 0 },
-  { requestId: 'req_0194e14', timestamp: minsAgo(16), clientId: 'cli-antigravity', clientName: 'Antigravity CLI', sessionId: 'sess_ag_60e4d2', toolName: 'sys.volumes', category: 'system', argumentsSummary: 'includeHealth=true', status: 'completed', durationMs: 38, exitCode: 0 },
-  { requestId: 'req_0194e13', timestamp: minsAgo(23), clientId: 'cli-chatgpt', clientName: 'ChatGPT Desktop', sessionId: 'sess_oa_17c3b9', toolName: 'term.exec', category: 'terminal', argumentsSummary: 'cmd="powershell -c whoami"', status: 'denied', durationMs: 1, errorMessage: 'PERMISSION_DENIED: terminal category not granted to cli-chatgpt.' },
-  { requestId: 'req_0194e12', timestamp: minsAgo(29), clientId: 'cli-claude', clientName: 'Claude Desktop', sessionId: 'sess_cl_92f8a1', toolName: 'proc.list', category: 'process', argumentsSummary: 'managedOnly=false', status: 'completed', durationMs: 27, exitCode: 0 },
+  { requestId: 'req_0194e1a', timestamp: secsAgo(18), clientId: 'cli-antigravity', clientName: 'Antigravity', sessionId: 'sess_ag_60e4d2', toolName: 'search.ripgrep', category: 'search', argumentsSummary: 'pattern="AdvisoryLock" root="D:\\Projects\\desktop-agent"', status: 'running', durationMs: 142 },
+  { requestId: 'req_0194e19', timestamp: secsAgo(44), clientId: 'cli-claude', clientName: 'Claude', sessionId: 'sess_cl_92f8a1', toolName: 'term.exec', category: 'terminal', argumentsSummary: 'session=term-01 cmd="npm test -- --reporter=dot"', status: 'completed', durationMs: 1488, exitCode: 0 },
+  { requestId: 'req_0194e18', timestamp: minsAgo(2), clientId: 'cli-codex', clientName: 'Codex', sessionId: 'sess_cx_44d1e0', toolName: 'fs.read_file', category: 'filesystem', argumentsSummary: 'path="D:\\Projects\\desktop-agent\\policy.defaults.json"', status: 'completed', durationMs: 19, exitCode: 0 },
+  { requestId: 'req_0194e17', timestamp: minsAgo(4), clientId: 'cli-chatgpt', clientName: 'ChatGPT', sessionId: 'sess_oa_17c3b9', toolName: 'fs.list_directory', category: 'filesystem', argumentsSummary: 'path="D:\\Specs" limit=50', status: 'completed', durationMs: 11, exitCode: 0 },
+  { requestId: 'req_0194e16', timestamp: minsAgo(7), clientId: 'cli-codex', clientName: 'Codex', sessionId: 'sess_cx_44d1e0', toolName: 'fs.write_file', category: 'filesystem', argumentsSummary: 'path="C:\\Windows\\System32\\drivers\\etc\\hosts"', status: 'denied', durationMs: 2, errorMessage: 'PATH_OUTSIDE_ALLOWLIST: target is outside approved roots.' },
+  { requestId: 'req_0194e15', timestamp: minsAgo(11), clientId: 'cli-claude', clientName: 'Claude', sessionId: 'sess_cl_92f8a1', toolName: 'fs.list_directory', category: 'filesystem', argumentsSummary: 'path="D:\\Projects\\ledger-api\\src"', status: 'completed', durationMs: 14, exitCode: 0 },
+  { requestId: 'req_0194e14', timestamp: minsAgo(16), clientId: 'cli-antigravity', clientName: 'Antigravity', sessionId: 'sess_ag_60e4d2', toolName: 'sys.volumes', category: 'system', argumentsSummary: 'includeHealth=true', status: 'completed', durationMs: 38, exitCode: 0 },
+  { requestId: 'req_0194e13', timestamp: minsAgo(23), clientId: 'cli-chatgpt', clientName: 'ChatGPT', sessionId: 'sess_oa_17c3b9', toolName: 'term.exec', category: 'terminal', argumentsSummary: 'cmd="powershell -c whoami"', status: 'denied', durationMs: 1, errorMessage: 'PERMISSION_DENIED: terminal category not granted to cli-chatgpt.' },
+  { requestId: 'req_0194e12', timestamp: minsAgo(29), clientId: 'cli-claude', clientName: 'Claude', sessionId: 'sess_cl_92f8a1', toolName: 'proc.list', category: 'process', argumentsSummary: 'managedOnly=false', status: 'completed', durationMs: 27, exitCode: 0 },
 ];
 
 export const PREVIEW_SECURITY_POLICY: SecurityPolicy = {

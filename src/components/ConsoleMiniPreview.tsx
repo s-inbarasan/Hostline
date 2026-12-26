@@ -96,9 +96,10 @@ export function ConsoleMiniPreview() {
           <div className="divide-y divide-line">
             {[
               { icon: 'chatgpt', name: 'ChatGPT', access: 'Read-only workspace' },
-              { icon: 'claude', name: 'Claude Desktop', access: 'Files + confirm shell' },
-              { icon: 'codex', name: 'Codex CLI', access: 'Tests & build scripts' },
-              { icon: 'antigravity', name: 'Antigravity CLI', access: 'Approved workspace' },
+              { icon: 'claude', name: 'Claude', access: 'Files + confirm shell' },
+              { icon: 'gemini', name: 'Gemini', access: 'Approved folders' },
+              { icon: 'codex', name: 'Codex', access: 'Tests & build scripts' },
+              { icon: 'antigravity', name: 'Antigravity', access: 'Approved workspace' },
             ].map((c) => (
               <div
                 key={c.name}

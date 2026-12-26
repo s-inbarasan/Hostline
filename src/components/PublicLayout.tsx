@@ -10,7 +10,6 @@ import { WindowsMark } from './WindowsMark';
 const NAV_LINKS = [
   { to: '/', label: 'Home' },
   { to: '/download', label: 'Download' },
-  { to: '/web-ai', label: 'Web AI' },
   { to: '/html-dev', label: 'Preview' },
   { to: '/live', label: 'Console' },
 ];
@@ -196,7 +195,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                   <BrandLogo size="sm" />
                 </Link>
                 <p className="mt-3 max-w-md text-xs leading-relaxed text-ink-muted sm:text-[13px]">
-                  Local-first Windows orchestration for ChatGPT, Claude, Codex, and Antigravity CLI.
+                  Local-first Windows orchestration for ChatGPT, Claude, Gemini, Codex, Antigravity, and other AI tools.
                 </p>
               </div>
               <div className="mt-6 flex flex-wrap items-center gap-6">
@@ -227,7 +226,6 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                 <ul className="mt-3.5 space-y-2.5 text-xs text-ink-muted">
                   <li><Link to="/" className="hl-link-glide py-0.5 hover:text-ink">Home</Link></li>
                   <li><Link to="/download" className="hl-link-glide py-0.5 hover:text-ink">Windows Installer</Link></li>
-                  <li><Link to="/web-ai" className="hl-link-glide py-0.5 hover:text-ink">Web AI Setup</Link></li>
                   <li><Link to="/html-dev" className="hl-link-glide py-0.5 hover:text-ink">Sample Preview</Link></li>
                   <li><Link to="/live" className="hl-link-glide py-0.5 hover:text-ink">Live Agent Console</Link></li>
                 </ul>

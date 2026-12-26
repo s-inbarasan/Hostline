@@ -99,7 +99,7 @@ export const DOC_PAGES: DocPageData[] = [
       {
         heading: 'Command and app controls',
         paragraphs: [
-          'Only programs you specifically allow can be started, and each AI app (ChatGPT, Claude, Codex, Antigravity) uses its own separate token so pausing one never disrupts the others.',
+          'Only programs you specifically allow can be started, and each AI app (ChatGPT, Claude, Gemini, Codex, Antigravity) uses its own separate token so pausing one never disrupts the others.',
         ],
       },
     ],
@@ -136,27 +136,28 @@ export const DOC_PAGES: DocPageData[] = [
   },
   {
     slug: 'integrations',
-    title: 'AI Client Setup',
+    title: 'AI Tool Setup',
     summary:
-      'Connect ChatGPT, Claude Desktop, Codex CLI, and Antigravity CLI with separate permission scopes.',
+      'Connect ChatGPT, Claude, Gemini, Codex, Antigravity, and other AI tools with separate permission scopes.',
     updatedAt: 'December 2026',
     readingTime: '4 min read',
     sections: [
       {
-        heading: 'One-click config generator in the dashboard',
+        heading: 'Streamable HTTP setup inside the dashboard',
         paragraphs: [
-          `Inside the HTML console (/html-dev or /live), open Connections to copy or download a ready-made config snippet for ChatGPT, Claude Desktop, Codex CLI, Gemini CLI, or Antigravity CLI using protocol revision ${BRAND.protocolVersion}.`,
+          `Inside the dashboard (/live or /html-dev), open Connections to generate a scoped Bearer token and copy or download a Streamable HTTP config snippet using protocol revision ${BRAND.protocolVersion}.`,
+          'Browser pairing codes unlock only the local dashboard. AI tools always use their own separate Bearer token created via Add client or Rotate key.',
         ],
         code: {
-          label: 'Example config for Claude Desktop',
+          label: 'Example config for Claude (Streamable HTTP)',
           language: 'json',
           content: `{
   "mcpServers": {
-    "hostline-local": {
-      "command": "node",
-      "args": ["C:\\\\Users\\\\<you>\\\\AppData\\\\Local\\\\Hostline\\\\source\\\\agent\\\\hostline-agent.mjs"],
-      "env": {
-        "HOSTLINE_ENDPOINT": "http://${BRAND.loopbackHost}:${BRAND.defaultPort}/mcp"
+    "hostline": {
+      "type": "http",
+      "url": "http://${BRAND.loopbackHost}:${BRAND.defaultPort}/mcp",
+      "headers": {
+        "Authorization": "Bearer <CLAUDE_TOKEN>"
       }
     }
   }
@@ -164,17 +165,19 @@ export const DOC_PAGES: DocPageData[] = [
         },
       },
       {
-        heading: 'Recommended permissions per app',
+        heading: 'Supported AI tools',
         paragraphs: [
-          'Create one key per app rather than reusing keys across apps. Read-only helpers do not need terminal permissions.',
+          'Use your local loopback URL on the same PC, or enable the verified HTTPS tunnel when connecting remote AI apps.',
         ],
         table: {
-          headers: ['Assistant', 'Connection', 'Recommended access'],
+          headers: ['AI Tool', 'Connection', 'Recommended access'],
           rows: [
-            ['Claude Desktop', 'Streamable HTTP', 'Project folders (read & edit) + ask before commands'],
-            ['ChatGPT', 'Streamable HTTP (HTTPS tunnel)', 'Read-only project folders + tool discovery'],
-            ['Codex CLI', 'Streamable HTTP', 'Project folders + test/build commands'],
-            ['Antigravity CLI', 'Streamable HTTP', 'Project folders + search + tool discovery'],
+            ['ChatGPT', 'Streamable HTTP · HTTPS tunnel', 'Read-only folders + connector Bearer token'],
+            ['Claude', 'Streamable HTTP', 'Approved folders + ask before writes/commands'],
+            ['Gemini', 'Streamable HTTP', 'Approved folders + tool discovery'],
+            ['Codex', 'Streamable HTTP', 'Approved folders + optional terminal scope'],
+            ['Antigravity', 'Streamable HTTP', 'Approved folders + search + tool discovery'],
+            ['Other AI tools', 'Streamable HTTP (JSON-RPC 2.0)', 'Custom per-tool scopes and Bearer token'],
           ],
         },
       },
@@ -197,19 +200,24 @@ export const DOC_PAGES: DocPageData[] = [
           label: '%LOCALAPPDATA%\\Hostline\\config\\agent.json',
           language: 'json',
           content: `{
-  "bindHost": "${BRAND.loopbackHost}",
+  "version": "${BRAND.version}",
+  "host": "${BRAND.loopbackHost}",
   "port": ${BRAND.defaultPort},
-  "requireOriginMatch": true,
-  "requireCsrfHeader": true,
-  "remoteTunnel": {
-    "enabled": false
-  },
-  "execution": {
-    "defaultTimeoutMs": 30000,
-    "confirmOnDelete": true,
-    "confirmOnProcessTerminate": true
-  },
-  "allowedRoots": []
+  "allowedOrigins": [],
+  "allowedRoots": [],
+  "allowedExecutables": [],
+  "allowScriptHosts": false,
+  "confirmOnWrite": true,
+  "confirmOnDelete": true,
+  "confirmOnExec": true,
+  "confirmOnProcessTerminate": true,
+  "confirmOnOutsideCwd": true,
+  "tunnel": {
+    "enabled": false,
+    "provider": "none",
+    "customUrl": null,
+    "webAiOrigins": []
+  }
 }`,
         },
       },
@@ -238,7 +246,7 @@ export const DOC_PAGES: DocPageData[] = [
       {
         heading: 'Folder access denied',
         paragraphs: [
-          'Make sure the folder is added under Security & Folders in your dashboard. Shortcuts or symlinks pointing outside your allowed folders are blocked for safety.',
+          'Make sure the folder is added under Home → Approvals & File Access in your dashboard. Shortcuts or symlinks pointing outside your allowed folders are blocked for safety.',
         ],
       },
       {

@@ -1,10 +1,17 @@
 import type { OpenLocationRequest } from '../../packages/protocol';
 import { BRAND } from '../config/brand';
 
+export type McpSupportStatus = 'supported-tested' | 'supported-unverified' | 'not-supported';
+
 export interface McpClientGuide {
   id: string;
   label: string;
   iconSlug: string;
+  supportStatus: McpSupportStatus;
+  supportLabel: string;
+  requiresTunnel: boolean;
+  accountRequirement?: string;
+  authNote: string;
   transportLabel: string;
   configLocationWindows: string;
   configLocationMacLinux: string;
@@ -22,30 +29,79 @@ export interface McpClientGuide {
 
 export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
   {
+    id: 'chatgpt',
+    label: 'ChatGPT',
+    iconSlug: 'chatgpt',
+    supportStatus: 'supported-unverified',
+    supportLabel: 'Supported · tunnel',
+    requiresTunnel: true,
+    accountRequirement: 'Use your ChatGPT connector / Developer Mode settings with a verified HTTPS tunnel URL.',
+    authNote: 'Uses a scoped Bearer token generated via Add client or Rotate key above (separate from your dashboard pairing code).',
+    transportLabel: 'Streamable HTTP connector',
+    configLocationWindows: 'ChatGPT Settings → Connectors / Developer Mode',
+    configLocationMacLinux: 'ChatGPT Settings → Connectors / Developer Mode',
+    supportsCustomIcons: false,
+    supportsMcpResources: true,
+    supportsInteractiveApps: false,
+    platformLimitation:
+      'ChatGPT connects to Hostline through your active HTTPS tunnel using Streamable HTTP and Bearer auth. Hostline never claims it can alter ChatGPT interface chrome.',
+    steps: [
+      'Enable an HTTPS tunnel under Security (or Monitor → Start tunnel) and wait until reachability is verified.',
+      'Click "Rotate key" on ChatGPT (or "Add client") above to copy a scoped Bearer token.',
+      'Keep ChatGPT scoped to system and filesystem read-only until write access is needed.',
+      'Add the HTTPS /mcp URL and Bearer token inside ChatGPT Connectors, then run sys.snapshot to confirm.',
+    ],
+    troubleshooting: [
+      'A 403 ORIGIN_REJECTED error means an unallowlisted Origin header was sent.',
+      'A 401 AUTH_REQUIRED error indicates a missing, mistyped, paused, or rotated client token.',
+      'Never forward port 48721 directly on your home router; always use an HTTPS tunnel.',
+    ],
+    snippetLabel: 'chatgpt-connector.json',
+    snippetLanguage: 'json',
+    buildSnippet: (endpoint) =>
+      JSON.stringify(
+        {
+          name: 'Hostline',
+          transport: 'streamable-http',
+          endpoint,
+          headers: {
+            Authorization: 'Bearer <CHATGPT_TOKEN>',
+          },
+          recommendedScopes: ['system', 'filesystem'],
+        },
+        null,
+        2
+      ),
+  },
+  {
     id: 'claude',
-    label: 'Claude Desktop',
+    label: 'Claude',
     iconSlug: 'claude',
+    supportStatus: 'supported-tested',
+    supportLabel: 'Supported',
+    requiresTunnel: false,
+    authNote: 'Uses a scoped Bearer token generated via Add client or Rotate key above (distinct from your dashboard pairing code).',
     transportLabel: 'Streamable HTTP',
-    configLocationWindows: '%APPDATA%\\Claude\\claude_desktop_config.json',
-    configLocationMacLinux: '~/Library/Application Support/Claude/claude_desktop_config.json',
+    configLocationWindows: 'Claude Connectors settings or claude_desktop_config.json',
+    configLocationMacLinux: 'Claude Connectors settings or claude_desktop_config.json',
     openTargetId: 'claude-desktop-config',
     supportsCustomIcons: false,
     supportsMcpResources: true,
     supportsInteractiveApps: true,
     platformLimitation:
-      'Claude Desktop controls its own sidebar icons and chrome. It reads Hostline MCP resources and prompts, including hostline://apps/setup-card when MCP Apps rendering is enabled.',
+      'Claude connects over Streamable HTTP with Bearer authentication. Use your local loopback URL on the same PC or your verified HTTPS tunnel URL when connecting remotely.',
     steps: [
-      'Start the local Hostline agent (Desktop Controller option 1: Start Hostline) and confirm it listens on loopback.',
-      'Retrieve your scoped `claude-desktop` Bearer token from Hostline Controller (Maintenance → Logs → Reveal DPAPI Vault).',
-      'Add the Hostline entry below to `claude_desktop_config.json` and substitute your scoped token.',
-      'Restart Claude Desktop and call `sys.snapshot` or read `hostline://setup/walkthrough` to verify.',
+      'Start the local Hostline agent from your Desktop shortcut (option 1: Start Hostline).',
+      'Click "Rotate key" on Claude (or "Add client") above to copy a scoped Bearer token.',
+      'Paste the /mcp URL and snippet below into Claude settings or config.',
+      'Run sys.snapshot in Claude to verify real tool execution.',
     ],
     troubleshooting: [
-      'Verify JSON syntax has no trailing commas after editing `claude_desktop_config.json`.',
-      'If Claude Desktop shows connection refused, confirm the Hostline agent port matches `127.0.0.1:48721`.',
-      'If a write tool returns `APPROVAL_DENIED`, check the live Approval Queue in the Hostline dashboard.',
+      'Confirm your config JSON has no trailing commas.',
+      'If connecting remotely, verify your HTTPS tunnel status shows Connected in Monitor.',
+      'If a write tool waits or returns APPROVAL_DENIED, approve it from Home → Approvals & File Access.',
     ],
-    snippetLabel: 'claude_desktop_config.json',
+    snippetLabel: 'claude-mcp.json',
     snippetLanguage: 'json',
     buildSnippet: (endpoint) =>
       JSON.stringify(
@@ -55,7 +111,7 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
               type: 'http',
               url: endpoint,
               headers: {
-                Authorization: 'Bearer <CLAUDE_DESKTOP_TOKEN_FROM_VAULT>',
+                Authorization: 'Bearer <CLAUDE_TOKEN>',
               },
             },
           },
@@ -65,80 +121,42 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
       ),
   },
   {
-    id: 'chatgpt',
-    label: 'ChatGPT',
-    iconSlug: 'chatgpt',
-    transportLabel: 'Streamable HTTP connector',
-    configLocationWindows: 'ChatGPT Settings → Connectors / Developer Mode (cloud UI)',
-    configLocationMacLinux: 'ChatGPT Settings → Connectors / Developer Mode (cloud UI)',
+    id: 'gemini',
+    label: 'Gemini',
+    iconSlug: 'gemini',
+    supportStatus: 'supported-tested',
+    supportLabel: 'Supported',
+    requiresTunnel: false,
+    authNote: 'Uses a scoped Bearer token created automatically via Add client above.',
+    transportLabel: 'Streamable HTTP',
+    configLocationWindows: '%USERPROFILE%\\.gemini\\settings.json',
+    configLocationMacLinux: '~/.gemini/settings.json',
+    openTargetId: 'hostline-data',
     supportsCustomIcons: false,
     supportsMcpResources: true,
     supportsInteractiveApps: false,
     platformLimitation:
-      'ChatGPT cloud sessions cannot reach `127.0.0.1` directly without an explicit tunnel you control, and Hostline cannot customize ChatGPT interface icons or theme chrome.',
+      'Connects over Streamable HTTP with Bearer auth. Note that consumer gemini.google.com chat currently restricts custom third-party HTTP MCP URLs; use a compatible Gemini MCP environment.',
     steps: [
-      'Keep remote tunneling disabled unless you explicitly require remote access from ChatGPT cloud.',
-      'When using a local bridge or private tunnel pointing to Hostline, supply the `chatgpt-desktop` Bearer token.',
-      'Confirm allowed tool categories for ChatGPT stay read-only (`system`, `filesystem`) until write access is needed.',
-      'Run the connection test in Hostline to confirm auth validity and discovered tools.',
+      'Start Hostline locally (Desktop Controller option 1: Start Hostline).',
+      'Click "Add client" above to create a scoped Gemini Bearer token.',
+      'Add the hostline entry below to your Gemini MCP settings.',
+      'Run /mcp and test sys.snapshot or fs.list_directory.',
     ],
     troubleshooting: [
-      'A `403 ORIGIN_REJECTED` response means the caller sent an unallowlisted browser `Origin` header.',
-      'A `401 AUTH_REQUIRED` response indicates a missing, mistyped, or rotated client token.',
-      'Do not expose `127.0.0.1:48721` directly on a public router port.',
+      'Verify httpUrl points to your active /mcp endpoint (local loopback or HTTPS tunnel).',
+      'Check Monitor → External AI Clients to confirm Gemini moves from Configured to Connected after its first handshake.',
     ],
-    snippetLabel: 'connector-config.json',
-    snippetLanguage: 'json',
-    buildSnippet: (endpoint) =>
-      JSON.stringify(
-        {
-          name: 'Hostline',
-          transport: 'streamable-http',
-          endpoint,
-          headers: {
-            Authorization: 'Bearer <CHATGPT_TOKEN_FROM_VAULT>',
-          },
-          recommendedScopes: ['system', 'filesystem'],
-        },
-        null,
-        2
-      ),
-  },
-  {
-    id: 'antigravity',
-    label: 'Antigravity CLI',
-    iconSlug: 'antigravity',
-    transportLabel: 'Streamable HTTP (CLI)',
-    configLocationWindows: '%USERPROFILE%\\.antigravity\\mcp.json',
-    configLocationMacLinux: '~/.antigravity/mcp.json',
-    openTargetId: 'antigravity-config',
-    supportsCustomIcons: false,
-    supportsMcpResources: true,
-    supportsInteractiveApps: false,
-    platformLimitation:
-      'Antigravity CLI runs in a terminal and displays Hostline metadata, tool annotations, and `hostline://setup/walkthrough` as text. It does not render HTML MCP App cards.',
-    steps: [
-      'Start the local Hostline agent (`npm run agent`) and confirm `/api/v1/health` returns `healthy`.',
-      'Copy the `antigravity-cli` token from Hostline Controller (Maintenance → Logs → Reveal DPAPI Vault).',
-      'Save the configuration snippet below to `~/.antigravity/mcp.json`.',
-      'Ask Antigravity CLI to list Hostline tools and invoke `sys.snapshot` as a read-only check.',
-    ],
-    troubleshooting: [
-      'If Antigravity CLI times out on `fs.write_file` or `term.exec`, approve the waiting prompt in Hostline.',
-      'Shell interpreters like `bash`, `cmd.exe`, and `powershell.exe` are blocked by default policy in `term.exec`.',
-      'Ensure the target path sits strictly inside one of the agent allowlisted roots.',
-    ],
-    snippetLabel: '~/.antigravity/mcp.json',
+    snippetLabel: 'gemini-settings.json',
     snippetLanguage: 'json',
     buildSnippet: (endpoint) =>
       JSON.stringify(
         {
           mcpServers: {
             hostline: {
-              url: endpoint,
-              transport: 'http',
+              httpUrl: endpoint,
               headers: {
-                Authorization: 'Bearer <ANTIGRAVITY_CLI_TOKEN_FROM_VAULT>',
+                Authorization: 'Bearer <GEMINI_TOKEN>',
               },
             },
           },
@@ -149,9 +167,13 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
   },
   {
     id: 'codex',
-    label: 'Codex CLI',
+    label: 'Codex',
     iconSlug: 'codex',
-    transportLabel: 'Streamable HTTP (TOML config)',
+    supportStatus: 'supported-tested',
+    supportLabel: 'Supported',
+    requiresTunnel: false,
+    authNote: 'Reads the scoped Codex Bearer token from the HOSTLINE_CODEX_TOKEN environment variable.',
+    transportLabel: 'Streamable HTTP',
     configLocationWindows: '%USERPROFILE%\\.codex\\config.toml',
     configLocationMacLinux: '~/.codex/config.toml',
     openTargetId: 'codex-config',
@@ -159,58 +181,62 @@ export const MCP_CLIENT_GUIDES: McpClientGuide[] = [
     supportsMcpResources: false,
     supportsInteractiveApps: false,
     platformLimitation:
-      'Codex CLI consumes MCP tools and structured JSON results in terminal sessions. Custom icons and HTML MCP App cards are not rendered by Codex CLI.',
+      'Codex consumes MCP tools and structured JSON results over Streamable HTTP. Default scope excludes terminal execution until enabled.',
     steps: [
-      'Start the Hostline agent and retrieve the `codex-cli` Bearer token from Hostline Controller (Maintenance → Logs → Reveal DPAPI Vault).',
-      'Add the `[mcp_servers.hostline]` section below to `~/.codex/config.toml`.',
-      'By default, `codex-cli` is scoped to `system` and `filesystem` only (`terminal` excluded).',
-      'Verify tool discovery from the Hostline dashboard using Test connection.',
+      'Click "Rotate key" on Codex above to generate a fresh scoped Bearer token.',
+      'Store that token in the HOSTLINE_CODEX_TOKEN environment variable.',
+      'Add the [mcp_servers.hostline] block below to config.toml.',
+      'Click "Test connection" above to verify auth and tool discovery.',
     ],
     troubleshooting: [
-      'Calling `term.exec` with the default `codex-cli` scope returns `PERMISSION_DENIED` as intended.',
-      'Keep `http_headers` environment-backed or user-readable only (`0600` on Unix/macOS).',
-      'Run `npm run test:mcp` to verify the agent itself responds cleanly to MCP JSON-RPC calls.',
+      'Calling term.exec with default Codex scopes returns PERMISSION_DENIED until terminal scope is granted.',
+      'Never commit HOSTLINE_CODEX_TOKEN into source control.',
     ],
-    snippetLabel: '~/.codex/config.toml',
+    snippetLabel: 'config.toml',
     snippetLanguage: 'toml',
     buildSnippet: (endpoint) => `[mcp_servers.hostline]
 url = "${endpoint}"
 bearer_token_env_var = "HOSTLINE_CODEX_TOKEN"
-# Store the codex-cli token from your DPAPI vault in HOSTLINE_CODEX_TOKEN.`,
+# Paste your rotated Codex Bearer token into HOSTLINE_CODEX_TOKEN.`,
   },
   {
-    id: 'gemini',
-    label: 'Gemini CLI',
-    iconSlug: 'gemini',
-    transportLabel: 'Streamable HTTP (Supported — Local Loopback)',
-    configLocationWindows: '%USERPROFILE%\\.gemini\\settings.json',
-    configLocationMacLinux: '~/.gemini/settings.json',
-    openTargetId: 'hostline-data',
+    id: 'antigravity',
+    label: 'Antigravity',
+    iconSlug: 'antigravity',
+    supportStatus: 'supported-tested',
+    supportLabel: 'Supported',
+    requiresTunnel: false,
+    authNote: 'Uses a scoped Bearer token generated via Rotate key or Add client above.',
+    transportLabel: 'Streamable HTTP',
+    configLocationWindows: '%USERPROFILE%\\.antigravity\\mcp.json',
+    configLocationMacLinux: '~/.antigravity/mcp.json',
+    openTargetId: 'antigravity-config',
     supportsCustomIcons: false,
     supportsMcpResources: true,
     supportsInteractiveApps: false,
     platformLimitation:
-      'Supported in Gemini CLI (~/.gemini/settings.json) over local loopback with zero cloud tunnel required. Note: consumer Gemini Web (gemini.google.com) does NOT currently support custom HTTP MCP server URLs.',
+      'Antigravity consumes Hostline tools, metadata, and walkthrough resources over Streamable HTTP.',
     steps: [
-      'Start Hostline locally (Desktop Controller option 1: Start Hostline).',
-      'Copy a client Bearer token from Desktop Controller (Maintenance → Logs → Reveal DPAPI Vault).',
-      'Add the `hostline` entry below to `%USERPROFILE%\\.gemini\\settings.json`.',
-      'Run `/mcp` inside Gemini CLI and test `sys.snapshot` or `fs.list_directory`.',
+      'Start the local Hostline agent and confirm Local MCP Service reports Running in /live.',
+      'Click "Rotate key" on Antigravity above to copy its scoped Bearer token.',
+      'Save the configuration snippet below to ~/.antigravity/mcp.json.',
+      'Ask Antigravity to list Hostline tools and run sys.snapshot.',
     ],
     troubleshooting: [
-      'Verify `httpUrl` points to `http://127.0.0.1:48721/mcp` for local Gemini CLI sessions.',
-      'Gemini Web (gemini.google.com) cannot currently connect to custom MCP HTTP servers — use Gemini CLI or Antigravity CLI instead.',
+      'If fs.write_file or term.exec waits for permission, approve it under Home → Approvals & File Access.',
+      'Shell interpreters like bash, cmd.exe, and powershell.exe are blocked by default unless explicitly opted in.',
     ],
-    snippetLabel: '~/.gemini/settings.json',
+    snippetLabel: 'mcp.json',
     snippetLanguage: 'json',
     buildSnippet: (endpoint) =>
       JSON.stringify(
         {
           mcpServers: {
             hostline: {
-              httpUrl: endpoint,
+              url: endpoint,
+              transport: 'http',
               headers: {
-                Authorization: 'Bearer <GEMINI_CLI_TOKEN_FROM_VAULT>',
+                Authorization: 'Bearer <ANTIGRAVITY_TOKEN>',
               },
             },
           },
@@ -221,8 +247,12 @@ bearer_token_env_var = "HOSTLINE_CODEX_TOKEN"
   },
   {
     id: 'generic',
-    label: 'Generic MCP Client',
+    label: 'Other AI tools',
     iconSlug: 'cursor',
+    supportStatus: 'supported-unverified',
+    supportLabel: 'Supported · generic',
+    requiresTunnel: false,
+    authNote: 'Uses any scoped Bearer token created via Add client above. Advanced operators can also inspect vault.dpapi.json from Maintenance.',
     transportLabel: 'JSON-RPC 2.0 over Streamable HTTP',
     configLocationWindows: '%LOCALAPPDATA%\\Hostline\\config\\agent.json',
     configLocationMacLinux: '~/.local/share/hostline/config/agent.json',
@@ -231,16 +261,16 @@ bearer_token_env_var = "HOSTLINE_CODEX_TOKEN"
     supportsMcpResources: true,
     supportsInteractiveApps: false,
     platformLimitation:
-      'Compatibility depends on the client implementing MCP protocol revision 2025-11-05. Hostline never claims identical icon or interactive card support across all clients.',
+      `Works with Cursor and any AI tool supporting MCP Streamable HTTP (protocol revision ${BRAND.protocolVersion}).`,
     steps: [
-      'Point your MCP client to `POST ' + `http://${BRAND.loopbackHost}:${BRAND.defaultPort}/mcp` + '`.',
-      'Include `Authorization: Bearer <CLIENT_TOKEN>` and `Content-Type: application/json` headers.',
-      'Send JSON-RPC `initialize` to receive Hostline identity, icon assets, and active capabilities.',
-      'Use `tools/list`, `resources/list`, and `resources/read` (`hostline://setup/walkthrough`) to inspect.',
+      `Point your AI tool to POST http://${BRAND.loopbackHost}:${BRAND.defaultPort}/mcp (or your active HTTPS tunnel /mcp URL).`,
+      'Click "Add client" above to generate a scoped Bearer token automatically.',
+      'Send JSON-RPC initialize with Authorization: Bearer <CLIENT_TOKEN> and Content-Type: application/json.',
+      'Verify tool discovery and invocation appear under External AI Clients in /live.',
     ],
     troubleshooting: [
-      'Test handshakes directly using `curl -sS -X POST http://127.0.0.1:48721/mcp ...` without an `Origin` header.',
-      'Check `%LOCALAPPDATA%\\Hostline\\audit.jsonl` for exact rejection codes (`AUTH_REQUIRED`, `ORIGIN_REJECTED`, etc.).',
+      'Test handshakes directly with curl without an Origin header to isolate CORS/Origin rejections.',
+      'Inspect %LOCALAPPDATA%\\Hostline\\audit.jsonl for exact rejection codes (AUTH_REQUIRED, ORIGIN_REJECTED).',
     ],
     snippetLabel: 'curl-initialize.sh',
     snippetLanguage: 'bash',
@@ -252,8 +282,8 @@ bearer_token_env_var = "HOSTLINE_CODEX_TOKEN"
     "id": 1,
     "method": "initialize",
     "params": {
-      "protocolVersion": "2025-11-05",
-      "clientInfo": { "name": "generic-mcp-client", "version": "1.0.0" },
+      "protocolVersion": "${BRAND.protocolVersion}",
+      "clientInfo": { "name": "hostline-client", "version": "1.0.0" },
       "capabilities": {}
     }
   }'`,

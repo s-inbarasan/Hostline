@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { LogOut, Menu, RefreshCw, X } from 'lucide-react';
+import { LogOut, Menu, Monitor, PanelLeftClose, PanelLeftOpen, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import { BackButton } from '../components/BackButton';
 import { BrandLogo } from '../components/BrandLogo';
 import { CodeBlock } from '../components/CodeBlock';
+import { LiveMonitorConsole } from '../components/LiveMonitorConsole';
 import { ScanSyncBanner, ScanSyncHeaderControl } from '../components/ScanSyncBar';
 import { ServiceIcon } from '../components/ServiceIcon';
 import { ThemeToggle } from '../components/ThemeToggle';
@@ -26,9 +27,29 @@ function LiveAgentConsoleInner() {
   const [showAdvancedAuth, setShowAdvancedAuth] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [activeSection, setActiveSection] = useState<UnifiedSectionId>('home');
+  const [viewMode, setViewMode] = useState<'monitor' | 'workspace'>('monitor');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('hostline.sidebarCollapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const authPanelRef = useRef<HTMLDivElement | null>(null);
   const viewport = useViewportProfile();
+
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('hostline.sidebarCollapsed', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const isOnline = live.connectionState === 'online';
   useGsapMotion(authPanelRef, [isOnline]);
@@ -83,14 +104,52 @@ function LiveAgentConsoleInner() {
       {isOnline && (
         <aside
           id="live-dashboard-sidebar"
-          className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-line bg-canvas transition-transform duration-200 lg:static lg:translate-x-0 ${
-            sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-          }`}
+          className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-line bg-canvas transition-[width,transform] duration-200 ease-out lg:static lg:translate-x-0 ${
+            sidebarCollapsed ? 'lg:w-[68px]' : 'lg:w-64'
+          } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
         >
-          <div className="flex h-14 items-center justify-between border-b border-line px-4">
-            <Link to="/" className="shrink-0">
-              <BrandLogo size="sm" />
-            </Link>
+          <div
+            className={`flex h-14 items-center border-b border-line ${
+              sidebarCollapsed ? 'justify-between px-4 lg:justify-center lg:px-0' : 'justify-between px-4'
+            }`}
+          >
+            {sidebarCollapsed ? (
+              <>
+                <Link to="/" className="shrink-0 lg:hidden">
+                  <BrandLogo size="sm" />
+                </Link>
+                <button
+                  type="button"
+                  onClick={toggleSidebarCollapsed}
+                  title="Expand sidebar"
+                  aria-label="Expand sidebar"
+                  className="group relative hidden h-9 w-9 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-surface hover:text-ink lg:inline-flex"
+                >
+                  <span className="inline-flex items-center justify-center transition-opacity duration-150 group-hover:opacity-0">
+                    <BrandLogo size="sm" showWordmark={false} />
+                  </span>
+                  <PanelLeftOpen
+                    className="pointer-events-none absolute h-4 w-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                    strokeWidth={1.75}
+                  />
+                </button>
+              </>
+            ) : (
+              <>
+                <Link to="/" className="shrink-0">
+                  <BrandLogo size="sm" />
+                </Link>
+                <button
+                  type="button"
+                  onClick={toggleSidebarCollapsed}
+                  title="Collapse sidebar"
+                  aria-label="Collapse sidebar"
+                  className="hidden h-8 w-8 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-surface hover:text-ink lg:inline-flex"
+                >
+                  <PanelLeftClose className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => setSidebarOpen(false)}
@@ -101,25 +160,40 @@ function LiveAgentConsoleInner() {
             </button>
           </div>
 
-          <nav className="hl-scroll flex-1 overflow-y-auto px-3 py-4" aria-label="Live workspace sections">
-            <p className="mb-2 px-2.5 text-[11px] font-medium text-ink-subtle">Workspace</p>
+          <nav
+            className={`hl-scroll flex-1 overflow-y-auto py-4 ${sidebarCollapsed ? 'px-3 lg:px-2' : 'px-3'}`}
+            aria-label="Live workspace sections"
+          >
+            <p className={`mb-2 px-2.5 text-[11px] font-medium text-ink-subtle ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+              Workspace
+            </p>
             <div className="space-y-1">
               {UNIFIED_NAV_ITEMS.map(({ id, label, subtitle, icon: Icon }) => (
                 <button
                   key={id}
                   type="button"
+                  title={sidebarCollapsed ? label : undefined}
+                  aria-label={label}
                   onClick={() => {
                     setActiveSection(id);
+                    setViewMode('workspace');
                     setSidebarOpen(false);
                   }}
-                  className={`flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors ${
-                    activeSection === id
+                  className={`flex w-full items-center rounded-md text-left text-xs transition-colors ${
+                    sidebarCollapsed
+                      ? 'gap-2.5 px-2.5 py-2 lg:mx-auto lg:h-10 lg:w-10 lg:justify-center lg:gap-0 lg:px-0 lg:py-0'
+                      : 'items-start gap-2.5 px-2.5 py-2'
+                  } ${
+                    viewMode === 'workspace' && activeSection === id
                       ? 'bg-accent-soft text-accent font-medium'
                       : 'text-ink-muted hover:bg-surface hover:text-ink'
                   }`}
                 >
-                  <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                  <div className="min-w-0">
+                  <Icon
+                    className={`shrink-0 ${sidebarCollapsed ? 'h-3.5 w-3.5 lg:h-[18px] lg:w-[18px]' : 'mt-0.5 h-3.5 w-3.5'}`}
+                    strokeWidth={1.75}
+                  />
+                  <div className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
                     <p className="truncate leading-tight">{label}</p>
                     <p className="truncate text-[10px] font-normal text-ink-subtle">{subtitle}</p>
                   </div>
@@ -128,40 +202,50 @@ function LiveAgentConsoleInner() {
             </div>
           </nav>
 
-          <div className="border-t border-line px-4 py-3 text-[11px] text-ink-subtle">
-            <div className="flex items-center justify-between">
+          <div
+            className={`border-t border-line py-3 text-[11px] text-ink-subtle ${
+              sidebarCollapsed ? 'px-4 lg:flex lg:flex-col lg:items-center lg:gap-2.5 lg:px-2' : 'px-4'
+            }`}
+          >
+            <div className={`flex items-center justify-between ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
               <span>Live Windows agent</span>
               <Link to="/" className="hl-link-glide font-medium text-ink-muted hover:text-ink">
                 Exit to site
               </Link>
             </div>
-            <p className="mt-1 truncate font-mono text-[10px]">{live.baseUrl}</p>
-            <div className="mt-2 flex flex-col gap-1">
-              <Link to="/web-ai" className="hl-link-glide inline-flex font-medium text-ink">
-                Web AI Setup (ChatGPT / Claude) →
-              </Link>
-              <Link to="/html-dev" className="hl-link-glide inline-flex font-medium text-ink-muted hover:text-ink">
-                Switch to sample preview →
-              </Link>
-            </div>
-            <div className="mt-3 flex items-center gap-3 border-t border-line pt-2.5">
+            <p className={`mt-1 truncate font-mono text-[10px] ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{live.baseUrl}</p>
+            <Link
+              to="/html-dev"
+              className={`hl-link-glide mt-2 inline-flex font-medium text-ink-muted hover:text-ink ${sidebarCollapsed ? 'lg:hidden' : ''}`}
+            >
+              Switch to sample preview →
+            </Link>
+            <div
+              className={`mt-3 flex items-center gap-3 border-t border-line pt-2.5 ${
+                sidebarCollapsed ? 'lg:mt-0 lg:flex-col lg:gap-2 lg:border-t-0 lg:pt-0' : ''
+              }`}
+            >
               <a
                 href={BRAND.repositoryUrl}
                 target="_blank"
                 rel="noreferrer"
+                title="GitHub"
+                aria-label="GitHub"
                 className="hl-link-glide inline-flex items-center gap-1.5 text-[11px] hover:text-ink"
               >
-                <ServiceIcon name="github" size={13} />
-                <span>GitHub</span>
+                <ServiceIcon name="github" size={14} />
+                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>GitHub</span>
               </a>
               <a
                 href={BRAND.supportUrl}
                 target="_blank"
                 rel="noreferrer"
+                title="Buy me a coffee"
+                aria-label="Buy me a coffee"
                 className="hl-link-glide inline-flex items-center gap-1.5 text-[11px] hover:text-ink"
               >
-                <ServiceIcon name="buymeacoffee" size={13} />
-                <span>Coffee</span>
+                <ServiceIcon name="buymeacoffee" size={14} />
+                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Coffee</span>
               </a>
             </div>
           </div>
@@ -191,11 +275,40 @@ function LiveAgentConsoleInner() {
             <span className="hidden text-xs text-ink-subtle sm:inline">Live agent</span>
             <span className="hidden text-xs text-ink-subtle sm:inline">/</span>
             <span className="truncate font-display text-sm font-semibold text-ink">
-              {isOnline ? currentNav.label : 'Connect over loopback'}
+              {isOnline ? (viewMode === 'monitor' ? 'Monitoring Console' : currentNav.label) : 'Monitoring Console'}
             </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+            {isOnline && (
+              <div className="hidden items-center rounded-md border border-line bg-surface p-0.5 sm:inline-flex" role="tablist" aria-label="Live console view mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'monitor'}
+                  onClick={() => setViewMode('monitor')}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    viewMode === 'monitor' ? 'bg-canvas text-ink shadow-xs' : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <Monitor className="h-3 w-3" />
+                  Monitor
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'workspace'}
+                  onClick={() => setViewMode('workspace')}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    viewMode === 'workspace' ? 'bg-canvas text-ink shadow-xs' : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3 w-3" />
+                  Workspace
+                </button>
+              </div>
+            )}
+
             {isOnline && (
               <ScanSyncHeaderControl
                 inventory={live.inventory}
@@ -204,26 +317,37 @@ function LiveAgentConsoleInner() {
               />
             )}
 
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted whitespace-nowrap">
-              <span
-                className={`h-2 w-2 rounded-[2px] ${
+            <div className="hidden items-center gap-2.5 text-[11px] font-medium text-ink-muted xl:inline-flex whitespace-nowrap">
+              <span className="inline-flex items-center gap-1">
+                <span className={`h-1.5 w-1.5 rounded-full ${
                   live.connectionState === 'online'
                     ? 'bg-status-ok'
                     : live.connectionState === 'reconnecting'
                       ? 'bg-status-warn'
                       : 'bg-status-err'
-                }`}
-              />
-              <span className="hidden md:inline">
-                {live.connectionState === 'online'
-                  ? 'Connected (SSE)'
-                  : live.connectionState === 'reconnecting'
-                    ? 'Reconnecting'
-                    : live.connectionState === 'error'
-                      ? 'Error'
-                      : 'Offline'}
+                }`} />
+                MCP: {live.connectionState === 'online' ? 'Running' : live.connectionState === 'reconnecting' ? 'Reconnecting' : 'Offline'}
               </span>
-            </span>
+              {isOnline && (
+                <>
+                  <span className="text-line-strong">|</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className={`h-1.5 w-1.5 rounded-full ${
+                      live.network?.tunnelEnabled && live.network?.tunnelReachable !== false
+                        ? 'bg-status-ok'
+                        : live.network?.tunnelStatus === 'failed'
+                          ? 'bg-status-err'
+                          : 'bg-ink-subtle'
+                    }`} />
+                    Tunnel: {live.network?.tunnelEnabled && live.network?.tunnelReachable !== false
+                      ? 'Active'
+                      : live.network?.tunnelStatus === 'failed'
+                        ? 'Failed'
+                        : 'Off'}
+                  </span>
+                </>
+              )}
+            </div>
 
             {isOnline && (
               <>
@@ -289,12 +413,46 @@ function LiveAgentConsoleInner() {
         <main className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 p-3 sm:p-5 lg:p-8">
           {!isOnline ? (
             <div ref={authPanelRef} className="mx-auto max-w-3xl space-y-6">
+              {/* Honest 3-layer offline status summary */}
+              <div className="grid gap-3 sm:grid-cols-3" aria-label="Offline connection layers">
+                <div className="rounded-lg border border-line bg-canvas p-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-ink">Local MCP Service</span>
+                    <span className="inline-flex items-center gap-1 font-mono text-[10px] text-status-err">
+                      <span className="h-1.5 w-1.5 rounded-full bg-status-err" />
+                      Not paired
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-ink-subtle">{BRAND.loopbackHost}:{BRAND.defaultPort}</p>
+                </div>
+                <div className="rounded-lg border border-line bg-canvas p-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-ink">HTTPS Tunnel</span>
+                    <span className="inline-flex items-center gap-1 font-mono text-[10px] text-ink-muted">
+                      <span className="h-1.5 w-1.5 rounded-full bg-ink-subtle" />
+                      Unavailable
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-ink-subtle">Requires running local agent</p>
+                </div>
+                <div className="rounded-lg border border-line bg-canvas p-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-ink">External AI Clients</span>
+                    <span className="inline-flex items-center gap-1 font-mono text-[10px] text-ink-muted">
+                      <span className="h-1.5 w-1.5 rounded-full bg-ink-subtle" />
+                      Unmonitored
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-ink-subtle">Pair below to inspect live activity</p>
+                </div>
+              </div>
+
               <section data-gsap="hero" className="hl-card rounded-lg border border-line bg-canvas p-5 sm:p-6">
                 <h1 className="font-display text-lg font-semibold text-ink">
                   Connect to your local Hostline agent
                 </h1>
                 <p className="mt-1.5 text-xs leading-relaxed text-ink-muted">
-                  This dashboard communicates directly with <code className="font-mono">{BRAND.loopbackHost}:{BRAND.defaultPort}</code> over authenticated HTTP and SSE. No sample data is shown when offline.
+                  This monitoring console connects directly to <code className="font-mono">{BRAND.loopbackHost}:{BRAND.defaultPort}</code> over authenticated HTTP and SSE. No sample data is shown when offline. Pairing codes unlock this browser only — external AI clients use separate scoped Bearer tokens managed inside Connections.
                 </p>
 
                 {live.lastError && (
@@ -441,6 +599,28 @@ function LiveAgentConsoleInner() {
                 />
               </section>
             </div>
+          ) : viewMode === 'monitor' ? (
+            <LiveMonitorConsole
+              baseUrl={live.baseUrl}
+              identity={live.identity}
+              system={live.system}
+              network={live.network}
+              clients={live.clients}
+              tools={live.tools}
+              toolCalls={live.toolCalls}
+              logs={live.logs}
+              connectionTests={live.connectionTests}
+              onRefresh={live.refreshAll}
+              onStartTunnel={live.startTunnel}
+              onStopTunnel={live.stopTunnel}
+              onCheckTunnel={live.checkTunnel}
+              onClearLogs={live.clearLogs}
+              onTestClient={live.testClientConnection}
+              onOpenWorkspaceSection={(section) => {
+                setActiveSection(section);
+                setViewMode('workspace');
+              }}
+            />
           ) : (
             <UnifiedDashboardViews
               mode="live"
@@ -471,6 +651,7 @@ function LiveAgentConsoleInner() {
               onRotateClientToken={live.rotateClientToken}
               onUpdateClientStatus={live.updateClientStatus}
               onOpenLocation={live.openConfigLocation}
+              onPickFolder={live.pickFolder}
               onReadResource={live.readResource}
               onBrowseDirectory={live.browseDirectory}
               onCancelToolCall={live.cancelToolCall}
